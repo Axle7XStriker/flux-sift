@@ -1,0 +1,22 @@
+{
+  "name": "flux-sift",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local, metadata-only profiling of supported ChatGPT fetch streams.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run tests/unit",
+    "test:browser": "npm run build && playwright test tests/browser"
+  },
+  "devDependencies": {
+    "@crxjs/vite-plugin": "^2.7.0",
+    "@playwright/test": "^1.56.1",
+    "@types/chrome": "^0.1.27",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.2",
+    "vitest": "4.0.8"
+  }
+}
