@@ -1,9 +1,12 @@
+import { hasRequestInitAccessor } from '../capture/request-init';
 import type { SseProviderAdapter } from '../capture/types';
 
 // Rules for ChatGPT conversation fetches.
 export const chatgptAdapter = {
   // Recognize supported same-origin conversation POSTs.
   matchRequestRoute(requestInput, requestInit, pageBaseUrl) {
+    // Leave accessor-backed methods to native fetch so the getter runs only once.
+    if (hasRequestInitAccessor(requestInit, 'method')) return null;
     // Resolve relative fetch input against the page URL.
     const requestUrl = new URL(
       typeof requestInput === 'string' || requestInput instanceof URL ? requestInput : requestInput.url,
@@ -27,7 +30,8 @@ export const chatgptAdapter = {
 
   // Recognize ChatGPT SSE responses even with casing or parameters.
   classifyResponseProtocol(contentType) {
-    return contentType?.toLowerCase().includes('text/event-stream') ? 'SSE' : 'other';
+    const [mediaType] = contentType?.split(';', 1) ?? [];
+    return mediaType?.trim().toLowerCase() === 'text/event-stream' ? 'SSE' : 'other';
   },
 
   // Exact SSE data payload that signals completion.

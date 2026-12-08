@@ -1,3 +1,4 @@
+import { hasRequestInitAccessor } from './request-init';
 import type { CaptureOutcome, CaptureSnapshot, SseProviderAdapter, StreamReadMode } from './types';
 
 // Mutable request metrics and framing state, owned by one observed response.
@@ -42,6 +43,8 @@ interface CaptureState
   bomPrefixLength: number | null;
   // Whether the final snapshot has already been published.
   finalized: boolean;
+  // Wait for an initiated cancellation before interpreting a pending read's EOF.
+  cancellationPending: boolean;
   // Removes the abort listener when the request finishes.
   removeAbortListener?: () => void;
 }
@@ -97,7 +100,7 @@ export function initializeCapture(provider: SseProviderAdapter): void {
   }
 
   // Copy public metrics into a snapshot without including framing state.
-  function publishSnapshot(state: CaptureState, phase: CaptureSnapshot['phase']) {
+  function publishSnapshot(state: CaptureState, phase: CaptureSnapshot['phase'], reason = state.reason) {
     emit(channel, {
       id: state.id,
       phase,
@@ -113,7 +116,7 @@ export function initializeCapture(provider: SseProviderAdapter): void {
       protocol: state.protocol,
       route: state.route,
       mode: state.mode,
-      reason: state.reason,
+      reason,
     } satisfies CaptureSnapshot);
   }
 
@@ -258,8 +261,15 @@ export function initializeCapture(provider: SseProviderAdapter): void {
     const [input, init] = args;
     // Provider route label, or null if the request is outside capture.
     let route: string | null = null;
+    let signal: AbortSignal | null | undefined;
     try {
-      route = provider.matchRequestRoute(input, init, document.baseURI);
+      if (!hasRequestInitAccessor(init, 'signal')) {
+        // Only undefined inherits the input Request's signal. Null explicitly replaces it.
+        const overrideSignal = init?.signal;
+        signal =
+          overrideSignal === undefined && input instanceof Request ? input.signal : overrideSignal;
+        route = provider.matchRequestRoute(input, init, document.baseURI);
+      }
     } catch {
       // If request inspection fails, still let the browser handle the request.
     }
@@ -290,6 +300,7 @@ export function initializeCapture(provider: SseProviderAdapter): void {
       prevCR: false,
       bomPrefixLength: 0,
       finalized: false,
+      cancellationPending: false,
     };
     publishSnapshot(state, 'pending');
     // Native fetch promise returned to the application.
@@ -316,8 +327,6 @@ export function initializeCapture(provider: SseProviderAdapter): void {
         }
         captureByStream.set(response.body, state);
         publishSnapshot(state, 'headers');
-        // Signal used to observe aborts after headers arrive.
-        const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
         if (signal) {
           // Only finalize the observation when the application aborts.
           const onAbort = () => finalizeCapture(state, { kind: 'aborted' });
@@ -328,13 +337,7 @@ export function initializeCapture(provider: SseProviderAdapter): void {
           }
         }
       },
-      () =>
-        finalizeCapture(state, {
-          kind:
-            init?.signal?.aborted || (input instanceof Request && input.signal.aborted)
-              ? 'aborted'
-              : 'fetch-error',
-        }),
+      () => finalizeCapture(state, { kind: signal?.aborted ? 'aborted' : 'fetch-error' }),
     );
   }
   window.fetch = fetchHook;
@@ -344,13 +347,16 @@ export function initializeCapture(provider: SseProviderAdapter): void {
     state: CaptureState,
     result: ReadableStreamReadResult<unknown> | IteratorResult<unknown, unknown>,
   ): void {
-    if (result.done)
-      finalizeCapture(state, { kind: state.terminalMarkerSeen ? 'complete' : 'unconfirmed-eof' });
-    else recordBodyChunk(state, result.value);
+    if (result.done) {
+      if (!state.cancellationPending) {
+        finalizeCapture(state, { kind: state.terminalMarkerSeen ? 'complete' : 'unconfirmed-eof' });
+      }
+    } else recordBodyChunk(state, result.value);
   }
 
   // Keep native cancellation results and record their outcome.
   function observeCancellation(state: CaptureState, promise: Promise<void>): Promise<void> {
+    state.cancellationPending = true;
     return observePromise(
       promise,
       () => finalizeCapture(state, { kind: 'cancelled' }),
@@ -381,19 +387,29 @@ export function initializeCapture(provider: SseProviderAdapter): void {
     // Save reader methods before replacing them.
     const read = reader.read;
     const cancel = reader.cancel;
+    const releaseLock = reader.releaseLock;
+    let released = false;
+    reader.releaseLock = function (this: ReadableStreamReader<unknown>) {
+      releaseLock.call(this);
+      if (this === reader) released = true;
+    };
     // Observe a read after the native reader settles.
     reader.read = function (this: ReadableStreamReader<unknown>, ...readArgs: unknown[]) {
       // Native read promise, including BYOB results.
       const promise: Promise<ReadableStreamReadResult<unknown>> = Reflect.apply(read, this, readArgs);
+      if (this !== reader || released) return promise;
       return observePromise(
         promise,
         (result) => observeRead(state, result),
-        () => finalizeCapture(state, { kind: 'read-error' }),
+        () => {
+          if (!released) finalizeCapture(state, { kind: 'read-error' });
+        },
       );
     };
     // Observe cancellation through this reader.
     reader.cancel = function (...cancelArgs) {
-      return observeCancellation(state, cancel.apply(this, cancelArgs));
+      const promise = cancel.apply(this, cancelArgs);
+      return this === reader && !released ? observeCancellation(state, promise) : promise;
     };
     return reader;
   }
@@ -430,10 +446,7 @@ export function initializeCapture(provider: SseProviderAdapter): void {
             stop.apply(this, returnArgs),
             () => {
               if (!options?.preventCancel) finalizeCapture(state, { kind: 'cancelled' });
-              else {
-                state.reason = 'iterator-released';
-                publishSnapshot(state, 'partial');
-              }
+              else if (!state.finalized) publishSnapshot(state, 'partial', 'iterator-released');
             },
             () => finalizeCapture(state, { kind: 'read-error' }),
           );
@@ -479,11 +492,14 @@ export function initializeCapture(provider: SseProviderAdapter): void {
 
   // Let the pipe run natively and mark its consumption unsupported.
   readableStreamProto.pipeTo = function (...args) {
+    const state = captureByStream.get(this);
+    const wasLocked = state && this.locked;
     // Return the pipe promise so application code still sees its result.
     const promise = original.pipeTo.apply(this, args);
     // Only report unsupported consumption for a tracked request.
-    const state = captureByStream.get(this);
-    if (state) finalizeCapture(state, { kind: 'unsupported-consumption', reason: 'pipe-to' });
+    if (state && !wasLocked && this.locked) {
+      finalizeCapture(state, { kind: 'unsupported-consumption', reason: 'pipe-to' });
+    }
     return promise;
   };
 
@@ -513,9 +529,12 @@ export function initializeCapture(provider: SseProviderAdapter): void {
     return function (this: Response, ...args: []) {
       // Capture status belongs to the body the app is about to consume.
       const state = this.body && captureByStream.get(this.body);
+      const wasUsed = state && this.bodyUsed;
       // Preserve the native read promise and its rejection.
       const promise = native.apply(this, args);
-      if (state) finalizeCapture(state, { kind: 'unsupported-consumption', reason: 'body-method' });
+      if (state && !wasUsed && this.bodyUsed) {
+        finalizeCapture(state, { kind: 'unsupported-consumption', reason: 'body-method' });
+      }
       return promise;
     };
   }
@@ -530,11 +549,12 @@ export function initializeCapture(provider: SseProviderAdapter): void {
 
   // Observe cancellation performed directly on the stream.
   readableStreamProto.cancel = function (...args) {
+    const state = captureByStream.get(this);
+    const wasLocked = state && this.locked;
     // Preserve the native cancellation promise even for untracked streams.
     const promise = original.cancel.apply(this, args);
     // Associate a direct cancellation with the source request.
-    const state = captureByStream.get(this);
-    return state ? observeCancellation(state, promise) : promise;
+    return state && !wasLocked ? observeCancellation(state, promise) : promise;
   };
 
   // Report whether the page still uses the installed fetch hook.

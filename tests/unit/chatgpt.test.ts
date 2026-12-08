@@ -24,6 +24,9 @@ describe('ChatGPT capture adapter', () => {
   it.each([
     ['Text/Event-Stream; charset=utf-8', 'SSE'],
     ['application/json', 'other'],
+    ['application/json; profile="text/event-stream"', 'other'],
+    ['not-text/event-stream', 'other'],
+    ['text/plain; boundary=text/event-stream', 'other'],
     [null, 'other'],
   ])('classifies %s as %s', (contentType, protocol) => {
     expect(chatgptAdapter.classifyResponseProtocol(contentType)).toBe(protocol);
