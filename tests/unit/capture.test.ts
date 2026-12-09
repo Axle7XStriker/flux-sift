@@ -26,7 +26,7 @@ describe('capture', () => {
   beforeEach(() => {
     page = Object.assign(new EventTarget(), { fetch });
     metrics = [];
-    page.addEventListener('flux-sift:metrics:v1', (event) => {
+    page.addEventListener('flux-sift:capture:v1', (event) => {
       if (event instanceof CustomEvent) {
         const snapshot: unknown = JSON.parse(event.detail);
         metrics.push(snapshot);
@@ -40,6 +40,33 @@ describe('capture', () => {
     Object.defineProperties(ReadableStream.prototype, streamMethods);
     Object.defineProperties(Response.prototype, responseMethods);
     vi.unstubAllGlobals();
+  });
+
+  it.each(['clone', 'tee'] as const)('reports %s and preserves both bodies', async (operation) => {
+    const payload = 'data: [DONE]\n\n';
+    page.fetch = async () => sseResponse([payload]);
+    initializeCapture(chatgptAdapter);
+    const response = await page.fetch(conversation, { method: 'POST' });
+    if (!response.body) throw new Error('Expected a readable response');
+    const responses = operation === 'clone'
+      ? [response, response.clone()]
+      : response.body.tee().map((branch) => new Response(branch));
+    expect(await Promise.all(responses.map((branch) => branch.text()))).toEqual([payload, payload]);
+    expect(metrics.at(-1)).toMatchObject({ phase: 'unsupported-consumption', reason: operation });
+  });
+
+  it('keeps observing a locked body after clone throws', async () => {
+    page.fetch = async () => sseResponse(['data: [DONE]\n\n']);
+    initializeCapture(chatgptAdapter);
+    const response = await page.fetch(conversation, { method: 'POST' });
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('Expected a readable response');
+    expect(() => response.clone()).toThrow(TypeError);
+    reader.releaseLock();
+    const nextReader = response.body!.getReader();
+    await nextReader.read();
+    await nextReader.read();
+    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 1 } });
   });
 
   it('passes unrelated requests through and installs the hook once', async () => {
@@ -101,9 +128,7 @@ describe('capture', () => {
       route: 'conversation-f',
       reason: 'terminal-marker-cancel',
       mode: 'reader',
-      bytes: 33,
-      chunks: 5,
-      events: 2,
+      metrics: { bodyBytes: 33, chunks: 5, sseEvents: 2 },
     });
     expect(JSON.stringify(metrics)).not.toContain('hello');
   });
@@ -136,10 +161,33 @@ describe('capture', () => {
     expect(metrics.at(-1)).toMatchObject({
       phase: 'complete',
       mode: 'decoded-iterator',
-      bytes: null,
-      decodedUnits: text.length,
-      events: 2,
+      metrics: { bodyBytes: null, decodedUnits: text.length, sseEvents: 2 },
     });
+  });
+
+  it('measures headers at settlement before provider classification', async () => {
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      page.fetch = async () => {
+        now = 40;
+        return sseResponse([]);
+      };
+      initializeCapture({
+        ...chatgptAdapter,
+        classifyResponseProtocol() {
+          now += 80;
+          return 'SSE';
+        },
+      });
+      await page.fetch(conversation, { method: 'POST' });
+      expect(metrics.at(-1)).toMatchObject({
+        phase: 'headers',
+        metrics: { headersMs: 40, elapsedMs: 120 },
+      });
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('uses the supplied adapter for routing, content type, and completion', async () => {
@@ -161,7 +209,7 @@ describe('capture', () => {
       route: 'test-route',
       phase: 'complete',
       reason: 'terminal-marker-abort',
-      events: 1,
+      metrics: { sseEvents: 1 },
     });
     expect(
       metrics.filter(
@@ -191,7 +239,7 @@ describe('capture', () => {
     if (!reader) throw new Error('Expected a response stream');
     await reader.read();
     await reader.read();
-    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', events: 1 });
+    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 1 } });
     await expect(page.fetch(input, { signal })).rejects.toBe(error);
     expect(metrics.at(-1)).toMatchObject({ phase: 'fetch-error' });
     await expect(page.fetch(input)).rejects.toBe(input.signal.reason);
@@ -217,9 +265,46 @@ describe('capture', () => {
       }
       await reader.read();
       await reader.read();
-      expect(metrics.at(-1)).toMatchObject({ phase: 'complete', reason: null, events: 2, bytes: 27 });
+      expect(metrics.at(-1)).toMatchObject({
+        phase: 'complete',
+        reason: null,
+        metrics: { sseEvents: 2, bodyBytes: 27 },
+      });
     },
   );
+
+  it('keeps capturing a byte stream when a BYOB read rejects its buffer', async () => {
+    const payload = 'data: [DONE]\n\n';
+    const stream = new ReadableStream({
+      type: 'bytes',
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(payload));
+        controller.close();
+      },
+    });
+    page.fetch = async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    initializeCapture(chatgptAdapter);
+    const reader = (await page.fetch(conversation, { method: 'POST' })).body?.getReader({ mode: 'byob' });
+    if (!reader) throw new Error('Expected a BYOB reader');
+
+    await expect(reader.read(new Uint8Array(0))).rejects.toBeInstanceOf(TypeError);
+    const chunk = await reader.read(new Uint8Array(32));
+    expect(new TextDecoder().decode(chunk.value)).toBe(payload);
+    await expect(reader.read(new Uint8Array(32))).resolves.toMatchObject({ done: true });
+    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 1 } });
+  });
+
+  it('reports a stream error and preserves the rejected read reason', async () => {
+    const failure = new Error('body failed');
+    const stream = new ReadableStream({ pull(controller) { controller.error(failure); } });
+    page.fetch = async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    initializeCapture(chatgptAdapter);
+    const reader = (await page.fetch(conversation, { method: 'POST' })).body?.getReader();
+    if (!reader) throw new Error('Expected a reader');
+
+    await expect(reader.read()).rejects.toBe(failure);
+    expect(metrics.at(-1)).toMatchObject({ phase: 'read-error' });
+  });
 
   it('publishes cancellation when cancelling a pending read', async () => {
     page.fetch = async () =>
@@ -251,7 +336,7 @@ describe('capture', () => {
     const writer = pair.writable.getWriter();
     await Promise.all([secondReader.read(), writer.write(new TextEncoder().encode('data: [DONE]\n\n'))]);
     await Promise.all([secondReader.read(), writer.close()]);
-    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', events: 1 });
+    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 1 } });
   });
 
   it('keeps the iterator release reason on the partial snapshot only', async () => {
@@ -263,14 +348,18 @@ describe('capture', () => {
       const body = (await page.fetch(conversation, { method: 'POST' })).body;
       if (!body) throw new Error('Expected a response stream');
 
-      const iterator = body.values({ preventCancel: true });
+      let preventCancel = true;
+      const getPolicy = vi.fn(() => preventCancel);
+      const iterator = body.values({ get preventCancel() { return getPolicy(); } });
+      preventCancel = false;
       await iterator.next();
       await iterator.return?.();
+      expect(getPolicy).toHaveBeenCalledTimes(1);
       expect(metrics.at(-1)).toMatchObject({ phase: 'partial', reason: 'iterator-released' });
       now = 150;
       const reader = body.getReader();
       await reader.read();
-      expect(metrics.at(-1)).toMatchObject({ phase: 'streaming', reason: null, events: 2 });
+      expect(metrics.at(-1)).toMatchObject({ phase: 'streaming', reason: null, metrics: { sseEvents: 2 } });
       await reader.read();
     } finally {
       clock.mockRestore();
@@ -306,7 +395,7 @@ describe('capture', () => {
     await expect(send()).rejects.toBe(error);
     expect(metrics.at(-1)).toMatchObject({ phase: 'fetch-error' });
     expect((await send()).status).toBe(500);
-    expect(metrics.at(-1)).toMatchObject({ phase: 'http-error', status: 500 });
+    expect(metrics.at(-1)).toMatchObject({ phase: 'http-error', metrics: { status: 500 } });
     expect(await (await send()).text()).toBe('ordinary body');
     expect(metrics.at(-1)).toMatchObject({ phase: 'unsupported-body', protocol: 'other' });
   });

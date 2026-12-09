@@ -36,7 +36,7 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
     const result = await page.evaluate(async () => {
       const snapshots: unknown[] = [];
       const states: unknown[] = [];
-      window.addEventListener('flux-sift:metrics:v1', (event) => {
+      window.addEventListener('flux-sift:capture:v1', (event) => {
         if (event instanceof CustomEvent) snapshots.push(JSON.parse(event.detail));
       });
       window.addEventListener('flux-sift:ready:v1', (event) => {
@@ -102,33 +102,33 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
           phase: 'complete',
           mode: 'reader',
           protocol: 'SSE',
-          status: 200,
-          bytes: result.complete.bytes,
-          chunks: result.complete.chunks,
-          events: 2,
-          elapsed: expect.any(Number),
-          headers: expect.any(Number),
-          firstRead: expect.any(Number),
-          firstEvent: expect.any(Number),
+          metrics: {
+            status: 200,
+            bodyBytes: result.complete.bytes,
+            chunks: result.complete.chunks,
+            sseEvents: 2,
+            elapsedMs: expect.any(Number),
+            headersMs: expect.any(Number),
+            firstReadMs: expect.any(Number),
+            firstEventMs: expect.any(Number),
+            decodedUnits: null,
+          },
         }),
         expect.objectContaining({
           id: 'r2',
           phase: 'cancelled',
-          bytes: result.interrupted.bytes,
-          events: 1,
+          metrics: expect.objectContaining({ bodyBytes: result.interrupted.bytes, sseEvents: 1 }),
         }),
         expect.objectContaining({
           id: 'r3',
           phase: 'unconfirmed-eof',
-          bytes: result.eof.bytes,
-          events: 1,
+          metrics: expect.objectContaining({ bodyBytes: result.eof.bytes, sseEvents: 1 }),
         }),
         expect.objectContaining({
           id: 'r4',
           phase: 'complete',
           reason: 'terminal-marker-cancel',
-          bytes: result.terminalCancel.bytes,
-          events: 2,
+          metrics: expect.objectContaining({ bodyBytes: result.terminalCancel.bytes, sseEvents: 2 }),
         }),
       ]),
     );
