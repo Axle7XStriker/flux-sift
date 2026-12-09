@@ -49,9 +49,11 @@ export function installFetchHook(
     return observePromise(
       promise,
       (response) => {
+        // Sample at settlement before content-type parsing or provider code can delay the clock.
+        const receivedAt = performance.now();
         // The adapter decides whether the body has framing we can measure.
         const protocol = provider.classifyResponseProtocol(response.headers.get('content-type'));
-        capture.recordHeaders(response.status, protocol);
+        capture.recordHeaders(response.status, protocol, receivedAt);
         if (!response.ok) {
           capture.finish({ kind: 'http-error' });
           return;

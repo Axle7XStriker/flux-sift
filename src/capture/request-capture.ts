@@ -48,13 +48,13 @@ export class RequestCapture {
   }
 
   // Quantize observed timings to milliseconds for publication.
-  private elapsed(): number {
-    return Math.round(performance.now() - this.startedAt);
+  private elapsed(at = performance.now()): number {
+    return Math.round(at - this.startedAt);
   }
 
   // Capture the response metadata before selecting a final outcome or observing its body.
-  recordHeaders(status: number, protocol: ResponseProtocol): void {
-    this.metrics.headersMs = this.elapsed();
+  recordHeaders(status: number, protocol: ResponseProtocol, receivedAt: number): void {
+    this.metrics.headersMs = this.elapsed(receivedAt);
     this.metrics.status = status;
     this.protocol = protocol;
   }

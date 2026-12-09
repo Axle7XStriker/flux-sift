@@ -70,6 +70,11 @@ export function installStreamReadHooks(
     const releaseLock = reader.releaseLock;
     // A released lock can reject outstanding reads even when the response remains readable.
     let released = false;
+    // A BYOB read can reject its arguments while the stream stays healthy.
+    // A stream failure rejects reader.closed before its pending reads reject.
+    let streamFailed = false;
+    reader.closed.catch(() => { streamFailed = true; });
+
     // Mark only the reader whose lock was successfully released.
     reader.releaseLock = function (this: ReadableStreamReader<unknown>) {
       releaseLock.call(this);
@@ -84,7 +89,7 @@ export function installStreamReadHooks(
         promise,
         (result) => observeRead(state, result),
         () => {
-          if (!released) state.finish({ kind: 'read-error' });
+          if (!released && streamFailed) state.finish({ kind: 'read-error' });
         },
       );
     };
@@ -101,14 +106,27 @@ export function installStreamReadHooks(
   // Observe either native iterator factory while preserving its options.
   function wrapIterator(native: typeof readableStreamProto.values): typeof readableStreamProto.values {
     // Wrap one iterator created by the application.
-    return function <R>(this: ReadableStream<R>, ...args: Parameters<typeof native>) {
-      // Iterator options determine whether returning cancels the stream.
+    return function <R>(this: ReadableStream<R>, ...args: Parameters<typeof native>): ReturnType<ReadableStream<R>['values']> {
+      // Leave unrelated streams and their options entirely to the original factory.
+      const state = captureByStream.get(this);
+      if (!state || state.finalized) return Reflect.apply(native, this, args);
+
+      // Record the policy when the native factory reads it, including an inherited getter.
+      let preventCancel = false;
       const [options] = args;
+      if (options !== null && (typeof options === 'object' || typeof options === 'function')) {
+        args[0] = new Proxy(options, {
+          get(target, key) {
+            // Run getters with their original receiver and return the original value for validation.
+            const value = Reflect.get(target, key, target);
+            if (key === 'preventCancel') preventCancel = Boolean(value);
+            return value;
+          },
+        });
+      }
       // Return the application's native iterator, including its early-return behavior.
       const it: ReturnType<ReadableStream<R>['values']> = Reflect.apply(native, this, args);
-      // Attribute iterator reads to the stream that created this iterator.
-      const state = captureByStream.get(this);
-      if (!state || state.finalized || wrappedIterators.has(it)) return it;
+      if (wrappedIterators.has(it)) return it;
       wrappedIterators.add(it);
       state.setMode('iterator');
 
@@ -130,7 +148,7 @@ export function installStreamReadHooks(
           return observePromise(
             stop.apply(this, returnArgs),
             () => {
-              if (!options?.preventCancel) state.finish({ kind: 'cancelled' });
+              if (!preventCancel) state.finish({ kind: 'cancelled' });
               else if (!state.finalized) state.publish('partial', 'iterator-released');
             },
             () => state.finish({ kind: 'read-error' }),

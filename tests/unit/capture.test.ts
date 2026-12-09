@@ -42,6 +42,33 @@ describe('capture', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['clone', 'tee'] as const)('reports %s and preserves both bodies', async (operation) => {
+    const payload = 'data: [DONE]\n\n';
+    page.fetch = async () => sseResponse([payload]);
+    initializeCapture(chatgptAdapter);
+    const response = await page.fetch(conversation, { method: 'POST' });
+    if (!response.body) throw new Error('Expected a readable response');
+    const responses = operation === 'clone'
+      ? [response, response.clone()]
+      : response.body.tee().map((branch) => new Response(branch));
+    expect(await Promise.all(responses.map((branch) => branch.text()))).toEqual([payload, payload]);
+    expect(metrics.at(-1)).toMatchObject({ phase: 'unsupported-consumption', reason: operation });
+  });
+
+  it('keeps observing a locked body after clone throws', async () => {
+    page.fetch = async () => sseResponse(['data: [DONE]\n\n']);
+    initializeCapture(chatgptAdapter);
+    const response = await page.fetch(conversation, { method: 'POST' });
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('Expected a readable response');
+    expect(() => response.clone()).toThrow(TypeError);
+    reader.releaseLock();
+    const nextReader = response.body!.getReader();
+    await nextReader.read();
+    await nextReader.read();
+    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 1 } });
+  });
+
   it('passes unrelated requests through and installs the hook once', async () => {
     const native = Promise.resolve(new Response('untouched'));
     page.fetch = () => native;
@@ -138,6 +165,31 @@ describe('capture', () => {
     });
   });
 
+  it('measures headers at settlement before provider classification', async () => {
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      page.fetch = async () => {
+        now = 40;
+        return sseResponse([]);
+      };
+      initializeCapture({
+        ...chatgptAdapter,
+        classifyResponseProtocol() {
+          now += 80;
+          return 'SSE';
+        },
+      });
+      await page.fetch(conversation, { method: 'POST' });
+      expect(metrics.at(-1)).toMatchObject({
+        phase: 'headers',
+        metrics: { headersMs: 40, elapsedMs: 120 },
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('uses the supplied adapter for routing, content type, and completion', async () => {
     page.fetch = async () =>
       new Response('data: [END]\n\n', { headers: { 'content-type': 'application/test' } });
@@ -221,6 +273,39 @@ describe('capture', () => {
     },
   );
 
+  it('keeps capturing a byte stream when a BYOB read rejects its buffer', async () => {
+    const payload = 'data: [DONE]\n\n';
+    const stream = new ReadableStream({
+      type: 'bytes',
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(payload));
+        controller.close();
+      },
+    });
+    page.fetch = async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    initializeCapture(chatgptAdapter);
+    const reader = (await page.fetch(conversation, { method: 'POST' })).body?.getReader({ mode: 'byob' });
+    if (!reader) throw new Error('Expected a BYOB reader');
+
+    await expect(reader.read(new Uint8Array(0))).rejects.toBeInstanceOf(TypeError);
+    const chunk = await reader.read(new Uint8Array(32));
+    expect(new TextDecoder().decode(chunk.value)).toBe(payload);
+    await expect(reader.read(new Uint8Array(32))).resolves.toMatchObject({ done: true });
+    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 1 } });
+  });
+
+  it('reports a stream error and preserves the rejected read reason', async () => {
+    const failure = new Error('body failed');
+    const stream = new ReadableStream({ pull(controller) { controller.error(failure); } });
+    page.fetch = async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    initializeCapture(chatgptAdapter);
+    const reader = (await page.fetch(conversation, { method: 'POST' })).body?.getReader();
+    if (!reader) throw new Error('Expected a reader');
+
+    await expect(reader.read()).rejects.toBe(failure);
+    expect(metrics.at(-1)).toMatchObject({ phase: 'read-error' });
+  });
+
   it('publishes cancellation when cancelling a pending read', async () => {
     page.fetch = async () =>
       new Response(new ReadableStream(), { headers: { 'content-type': 'text/event-stream' } });
@@ -263,9 +348,13 @@ describe('capture', () => {
       const body = (await page.fetch(conversation, { method: 'POST' })).body;
       if (!body) throw new Error('Expected a response stream');
 
-      const iterator = body.values({ preventCancel: true });
+      let preventCancel = true;
+      const getPolicy = vi.fn(() => preventCancel);
+      const iterator = body.values({ get preventCancel() { return getPolicy(); } });
+      preventCancel = false;
       await iterator.next();
       await iterator.return?.();
+      expect(getPolicy).toHaveBeenCalledTimes(1);
       expect(metrics.at(-1)).toMatchObject({ phase: 'partial', reason: 'iterator-released' });
       now = 150;
       const reader = body.getReader();

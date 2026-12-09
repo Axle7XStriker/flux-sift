@@ -12,10 +12,21 @@ export function installResponseBodyHooks(
   // Let the application clone the response and stop measuring that body.
   responseProto.clone = function (...args) {
     // Identify the original body before cloning can replace it.
-    const state = this.body && captureByStream.get(this.body);
-    // Return the native clone to the application.
-    const out = clone.apply(this, args);
-    if (state) state.finish({ kind: 'unsupported-consumption', reason: 'clone' });
+    const body = this.body;
+    // Only tracked bodies need attribution to the outer clone operation.
+    const state = body && captureByStream.get(body);
+    if (!body || !state) return clone.apply(this, args);
+    // Native clone may call the public tee method while creating its branches.
+    captureByStream.delete(body);
+    // On failure the original body still belongs to the application and can be read later.
+    let out: Response;
+    try {
+      out = clone.apply(this, args);
+    } catch (error) {
+      captureByStream.set(body, state);
+      throw error;
+    }
+    state.finish({ kind: 'unsupported-consumption', reason: 'clone' });
     return out;
   };
 
