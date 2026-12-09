@@ -14,3 +14,22 @@ export type Message =
     | { type: "GET_SNAPSHOT"; tabId: number }
     | { type: "CLEAR_HISTORY" }
     | { type: "EXPORT_HISTORY" };
+
+// Chrome supplies the tab and document scope. The worker assigns the recording generation.
+export interface RequestRecord {
+    // Associate the request with its tab’s recording controls.
+    tabId: number;
+    // Distinguish requests whose page-local IDs repeat after navigation.
+    documentId: string;
+    // Bind the request to the recording that admitted it.
+    generation: string;
+    // Keep the latest allowlisted metrics and lifecycle state with the request identity.
+    snapshot: CaptureSnapshot;
+}
+
+// Give extension clients explicit outcomes for commands, queries, and exports.
+export type WorkerResponse =
+    | { ok: false; error: string }
+    | { ok: true }
+    | { ok: true; capturing: boolean; active: RequestRecord[]; history: RequestRecord[] }
+    | { ok: true; history: RequestRecord[] };

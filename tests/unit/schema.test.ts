@@ -17,6 +17,7 @@ const metrics = {
 // Provide a valid baseline so each malformed case changes only the field under test.
 const snapshot = {
   id: 'r1',
+  seq: 1,
   phase: 'pending',
   protocol: 'unknown',
   route: 'conversation',
@@ -37,6 +38,7 @@ test('rejects malformed capture metadata', () => {
   expect(parseCaptureSnapshot({ ...snapshot, route: 'unexpected' })).toBeUndefined();
   expect(parseCaptureSnapshot({ ...snapshot, metrics: { ...metrics, elapsedMs: -1 } })).toBeUndefined();
   expect(parseCaptureSnapshot(JSON.stringify(snapshot))).toBeUndefined();
+  expect(parseCaptureSnapshot({ ...snapshot, seq: 0 })).toBeUndefined();
 });
 
 test('accepts capture metadata for decoded reads and unsupported body operations', () => {

@@ -29,5 +29,6 @@ export default defineManifest(async (env) => ({
       world: 'ISOLATED',
     },
   ],
-  permissions: ['storage'],
+  // Observe top-level commits so active records do not outlive their document.
+  permissions: ['storage', 'webNavigation'],
 }));

@@ -5,6 +5,8 @@ import { SseFramer } from './sse-framer';
 export class RequestCapture {
   // Anchor every published duration to fetch entry on the same monotonic clock.
   private readonly startedAt = performance.now();
+  // Number snapshots within this request so the worker can reject stale deliveries.
+  private seq = 0;
   // Space progress notifications apart during high-frequency reads.
   private lastStreamingSnapshotAt = 0;
   // The parser owns framing state across chunk boundaries for this response alone.
@@ -99,6 +101,7 @@ export class RequestCapture {
   publish(phase: CaptureSnapshot['phase'], reason: CaptureSnapshot['reason'] = null): void {
     this.emit({
       id: this.id,
+      seq: ++this.seq,
       route: this.route,
       protocol: this.protocol,
       mode: this.mode,
