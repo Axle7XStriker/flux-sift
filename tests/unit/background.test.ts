@@ -10,7 +10,7 @@ function storageArea() {
   return {
     values,
     async get(key: string) { return { [key]: structuredClone(values[key]) }; },
-    async set(patch: typeof values) { Object.assign(values, structuredClone(patch)); },
+    set: vi.fn(async (patch: typeof values) => { Object.assign(values, structuredClone(patch)); }),
     async remove(key: string) { delete values[key]; },
   };
 }
@@ -28,6 +28,7 @@ test('persists independent recordings, rejects stale updates and invalidates cle
     runtime: { id: 'test', getURL: () => extensionUrl, onMessage: { addListener } },
     storage: { local, session },
     tabs: { onRemoved: { addListener: vi.fn() } },
+    webNavigation: { onCommitted: { addListener: vi.fn() } },
   });
 
   // Reload the module to reset worker memory while retaining both storage areas.
@@ -73,6 +74,15 @@ test('persists independent recordings, rejects stale updates and invalidates cle
   expect(await query(1)).toEqual({ ok: true, capturing: false, active: [], history: [] });
 
   await Promise.all([enable(1), enable(2)]);
+  await capture(2, 'b', 'pending', 1);
+  expect(await capture(2, 'b', 'partial', 2)).toEqual({ ok: false, error: 'Invalid message' });
+  expect(await query(2)).toMatchObject({ active: [{ snapshot: { phase: 'pending', seq: 1 } }] });
+
+  for (const malformed of [{ kept: true }, [{ id: 'stale' }]]) {
+    local.values.history = malformed;
+    expect(await send({ type: 'EXPORT_HISTORY' })).toEqual({ ok: true, history: [] });
+    expect(await query(2)).toMatchObject({ ok: true, history: [] });
+  }
   await Promise.all([
     capture(1, 'a', 'pending', 1),
     capture(2, 'b', 'pending', 1),
@@ -100,11 +110,19 @@ test('persists independent recordings, rejects stale updates and invalidates cle
   await capture(1, 'c', 'complete', 2);
   expect(await query(1)).toEqual({ ok: true, capturing: true, active: [], history: [] });
 
+  await capture(1, 'c', 'pending', 1, 'r2');
+  session.set.mockRejectedValueOnce(new Error('Interrupted session write'));
+  expect(await capture(1, 'c', 'complete', 2, 'r2')).toMatchObject({ ok: false });
+  send = await startWorker();
+  expect(await query(1)).toMatchObject({ active: [], history: [{ snapshot: { id: 'r2' } }] });
+
   // Cross the history limit to verify retention in completion order.
-  for (let id = 2; id <= 202; id++) {
+  for (let id = 3; id <= 202; id++) {
     await capture(1, 'c', 'pending', 1, `r${id}`);
     await capture(1, 'c', 'complete', 2, `r${id}`);
   }
+  expect(await query(1)).toMatchObject({ active: [] });
+  await capture(1, 'c', 'complete', 2, 'r2');
   // Inspect the exported records to verify the history visible to clients.
   const result = await send({ type: 'EXPORT_HISTORY' });
   if (!result.ok || !('history' in result)) throw new Error('Missing exported history');

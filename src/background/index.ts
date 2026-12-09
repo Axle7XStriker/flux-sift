@@ -3,6 +3,8 @@ import { isProgressPhase, isRecord, parseCaptureSnapshot } from '../shared/schem
 
 // Group each tab’s recording controls and request state for session storage.
 interface TabRecording {
+  // Reject messages from a document after its tab commits another navigation.
+  documentId?: string;
   // Give each enabled recording a distinct identity so old requests cannot join a new recording.
   generation: string | null;
   // Remember admitted request IDs per document so replayed starts cannot recreate records.
@@ -36,9 +38,21 @@ async function readRecordings(): Promise<Recordings> {
 
 // Read the durable history used by the snapshot and export commands.
 async function readHistory(): Promise<RequestRecord[]> {
-  // Treat a fresh install or cleared history as an empty list.
-  const { history } = await chrome.storage.local.get<{ history?: RequestRecord[] }>('history');
-  return history ?? [];
+  const { history } = await chrome.storage.local.get<{ history?: unknown }>('history');
+  if (!Array.isArray(history)) return [];
+
+  // Rebuild stored records from allowed fields so malformed entries cannot block newer captures.
+  const records: RequestRecord[] = [];
+  for (const entry of history) {
+    if (!isRecord(entry)) continue;
+    const { tabId, documentId, generation } = entry;
+    const snapshot = parseCaptureSnapshot(entry.snapshot);
+    if (!isTabId(tabId) || typeof documentId !== 'string' || !documentId ||
+        typeof generation !== 'string' || !generation || !snapshot || isProgressPhase(snapshot.phase)) continue;
+    records.push({ tabId, documentId, generation, snapshot });
+    if (records.length === historyLimit) break;
+  }
+  return records;
 }
 
 // Distinguish identical page-local request IDs across tabs, documents, and recording generations.
@@ -69,7 +83,7 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
       const recordings = await readRecordings();
       // Require the sender’s tab to have opted in before retaining metadata.
       const recording = recordings[tab.id];
-      if (!recording?.generation) return ok;
+      if (!recording?.generation || (recording.documentId && recording.documentId !== documentId)) return ok;
 
       // Use the sanitized snapshot produced by runtime validation.
       const { payload: snapshot } = message;
@@ -95,6 +109,16 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
           const history = await readHistory();
           // Commit history first so a worker restart cannot lose a final snapshot.
           if (!history.some((entry) => requestKey(entry) === key)) {
+            const evicted = history.length === historyLimit ? history.at(-1) : undefined;
+            if (evicted) {
+              // Discard any stale session copy before evicting the durable evidence that it finished.
+              const active = recordings[evicted.tabId]?.active;
+              const evictedKey = requestKey(evicted);
+              if (active && Object.hasOwn(active, evictedKey)) {
+                delete active[evictedKey];
+                await chrome.storage.session.set({ recordings });
+              }
+            }
             await chrome.storage.local.set({ history: [record, ...history].slice(0, historyLimit) });
           }
           delete recording.active[key];
@@ -112,6 +136,7 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
       const current = recordings[message.tabId];
       if (Boolean(current?.generation) === message.enabled) return ok;
       recordings[message.tabId] = {
+        ...current,
         generation: message.enabled ? crypto.randomUUID() : null,
         lastStarted: current?.lastStarted ?? {},
         active: {},
@@ -205,6 +230,25 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     const recordings = await readRecordings();
     if (!Object.hasOwn(recordings, tabId)) return;
     delete recordings[tabId];
+    await chrome.storage.session.set({ recordings });
+  });
+});
+
+// Top-level commits replace the document that owns the active requests, even on reload.
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, documentId }) => {
+  if (frameId !== 0) return;
+  void enqueue(async () => {
+    const recordings = await readRecordings();
+    const recording = recordings[tabId];
+    if (!recording || recording.documentId === documentId) return;
+
+    // Preserve requests already admitted from the new document if its bridge ran first.
+    recording.documentId = documentId;
+    recording.active = Object.fromEntries(
+      Object.entries(recording.active).filter(([, record]) => record.documentId === documentId),
+    );
+    const lastStarted = recording.lastStarted[documentId];
+    recording.lastStarted = lastStarted === undefined ? {} : { [documentId]: lastStarted };
     await chrome.storage.session.set({ recordings });
   });
 });

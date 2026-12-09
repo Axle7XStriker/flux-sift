@@ -71,6 +71,15 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
     });
     expect(await send({ type: 'SET_CAPTURING', tabId, enabled: true })).toEqual({ ok: true });
 
+    // Fail the first archive write to exercise retry across the real bridge and worker.
+    await worker.evaluate(() => {
+      const set = chrome.storage.local.set.bind(chrome.storage.local);
+      chrome.storage.local.set = () => {
+        chrome.storage.local.set = set;
+        return Promise.reject(new Error('Injected archive failure'));
+      };
+    });
+
     // Collect page-side observations for comparison with worker results.
     const result = await page.evaluate(async () => {
       // Record page events independently of the runtime message observer.
@@ -222,17 +231,29 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
     );
     expect(JSON.stringify(result.snapshots)).not.toContain('browser-fixture');
     // Check the history returned by the real worker after the bridge forwards the stream snapshots.
-    const exported = await send({ type: 'EXPORT_HISTORY' });
-    expect(exported).toMatchObject({
+    await expect.poll(() => send({ type: 'EXPORT_HISTORY' })).toMatchObject({
       ok: true,
-      history: [
+      history: expect.arrayContaining([
         { tabId, snapshot: { id: 'r4', phase: 'complete' } },
         { tabId, snapshot: { id: 'r3', phase: 'unconfirmed-eof' } },
         { tabId, snapshot: { id: 'r2', phase: 'cancelled' } },
         { tabId, snapshot: { id: 'r1', phase: 'complete' } },
-      ],
+      ].map((entry) => expect.objectContaining({
+        ...entry, snapshot: expect.objectContaining(entry.snapshot),
+      }))),
     });
+    const exported = await send({ type: 'EXPORT_HISTORY' });
     expect(JSON.stringify(exported)).not.toContain('browser-fixture');
+
+    // Leave an SSE response unread so only navigation can retire its active record.
+    await page.evaluate(async () => { await fetch('/backend-api/f/conversation', { method: 'POST' }); });
+    await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
+      capturing: true, active: [{ snapshot: { id: 'r5', phase: 'headers' } }],
+    });
+    await page.reload();
+    await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
+      ...exported, capturing: true, active: [],
+    });
     expect(await send({ type: 'CLEAR_HISTORY' })).toEqual({ ok: true });
     expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
       ok: true, capturing: false, active: [], history: [],

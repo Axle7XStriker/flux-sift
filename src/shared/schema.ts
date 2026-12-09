@@ -96,7 +96,7 @@ function isMetric(value: unknown): value is number | null {
 
 // Mirror the producer’s phase and reason rules at the snapshot boundary.
 function isCaptureReason(phase: CapturePhase, value: unknown): value is CaptureReason {
-  if (value === null) return phase !== unsupportedConsumption;
+  if (value === null) return phase !== unsupportedConsumption && phase !== 'partial';
 
   switch (phase) {
     case unsupportedConsumption:
