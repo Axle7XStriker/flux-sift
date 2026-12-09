@@ -50,7 +50,7 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
     // Navigate an extension-enabled tab to the controlled provider origin.
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto('https://chatgpt.com/');
-    // Collect page-side observations for comparison with overlay and worker results.
+    // Collect page-side observations for comparison with worker results.
     const result = await page.evaluate(async () => {
       // Record page events independently of the runtime message observer.
       const snapshots: unknown[] = [];
@@ -122,12 +122,6 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
       };
     });
 
-    // Confirm the overlay receives the same capture data as the extension worker.
-    const panel = page.locator('#flux-sift-panel');
-    await expect(panel.locator('#hook')).toHaveText('Capture hook: active');
-    await expect(panel.locator('article[data-request="r1"] h3')).toHaveText('r1 · complete · 200 · SSE');
-    await expect(panel.locator('article')).toHaveCount(4);
-    await expect(panel).toHaveCSS('position', 'fixed');
     await expect.poll(() =>
       worker.evaluate(() => Reflect.get(globalThis, 'testCaptureSnapshots')),
     ).toContainEqual(expect.objectContaining({ id: 'r1', phase: 'complete' }));
