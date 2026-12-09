@@ -50,6 +50,11 @@ const phases = [...progressPhases, ...finalPhasesWithoutReason, unsupportedConsu
 // Lifecycle labels sent on the metrics event.
 type CapturePhase = CaptureProgressPhase | CaptureOutcome['kind'];
 
+// Keep active requests in session storage until the capture reports a final outcome.
+export function isProgressPhase(phase: CapturePhase): phase is CaptureProgressPhase {
+  return isOneOf(progressPhases, phase);
+}
+
 // Finalization input. Unsupported consumption requires a reason.
 export type CaptureOutcome =
   | { kind: FinalPhaseWithoutReason }
@@ -59,6 +64,8 @@ export type CaptureOutcome =
 export interface CaptureSnapshot {
     // Identifier unique to the capture installation.
     id: string;
+    // Order cumulative updates even when several have the same elapsed time.
+    seq: number;
     // Request lifecycle at emission time.
     phase: CapturePhase;
     // Response protocol once known.
@@ -116,9 +123,10 @@ function isHttpStatus(value: unknown): value is number | null {
 export function parseCaptureSnapshot(value: unknown): CaptureSnapshot | undefined {
   if (!isRecord(value)) return;
   // Read only snapshot fields that are allowed to cross into extension code.
-  const { id, phase, protocol, route, mode, reason, metrics } = value;
+  const { id, seq, phase, protocol, route, mode, reason, metrics } = value;
   if (
     typeof id !== 'string' || !/^r\d{1,10}$/.test(id) ||
+    typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 1 ||
     !isOneOf(phases, phase) ||
     !isOneOf(protocols, protocol) ||
     !isOneOf(['conversation', 'conversation-f'], route) ||
@@ -136,7 +144,7 @@ export function parseCaptureSnapshot(value: unknown): CaptureSnapshot | undefine
   ) return;
 
   return {
-    id, phase, protocol, route, mode, reason,
+    id, seq, phase, protocol, route, mode, reason,
     metrics: { elapsedMs, headersMs, firstReadMs, firstEventMs, status, bodyBytes, chunks, sseEvents, decodedUnits },
   };
 }

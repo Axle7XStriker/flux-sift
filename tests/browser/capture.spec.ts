@@ -1,5 +1,6 @@
 import { chromium, expect, test } from '@playwright/test';
 import { resolve } from 'node:path';
+import type { Message, WorkerResponse } from '../../src/shared/messages';
 import type { CaptureSnapshot } from '../../src/shared/schema';
 
 // Load the packaged extension so this test covers the generated manifest and bundles.
@@ -51,6 +52,25 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
     // Navigate an extension-enabled tab to the controlled provider origin.
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto('https://chatgpt.com/');
+    // Target the ChatGPT tab so the worker associates the recording with the real bridge sender.
+    const tabId = await worker.evaluate(async () => {
+      // Resolve the capture tab while it is still the active browser tab.
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      return tabs[0]?.id;
+    });
+    if (tabId === undefined) throw new Error('Missing capture tab');
+
+    // Run recording and history commands from a trusted extension document.
+    const controls = await context.newPage();
+    await controls.goto(new URL('/manifest.json', worker.url()).href);
+    // Exercise the packaged worker through Chrome messaging, as an extension client would.
+    const send = (message: Message) =>
+      controls.evaluate((command): Promise<WorkerResponse> => chrome.runtime.sendMessage(command), message);
+    expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
+      ok: true, capturing: false, active: [], history: [],
+    });
+    expect(await send({ type: 'SET_CAPTURING', tabId, enabled: true })).toEqual({ ok: true });
+
     // Collect page-side observations for comparison with worker results.
     const result = await page.evaluate(async () => {
       // Record page events independently of the runtime message observer.
@@ -127,23 +147,18 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
       worker.evaluate(() => Reflect.get(globalThis, 'testCaptureSnapshots')),
     ).toContainEqual(expect.objectContaining({ id: 'r1', phase: 'complete' }));
 
-    // Use the packaged manifest document to send runtime messages from an extension page.
-    const extensionPage = await context.newPage();
-    await extensionPage.goto(new URL('/manifest.json', worker.url()).href);
     // Reuse metadata emitted by the real capture hook for the direct worker checks.
     const captured = result.snapshots.find(
       (snapshot) => snapshot?.id === 'r1' && snapshot.phase === 'complete',
     );
-    expect(captured).toBeDefined();
-    await expect(extensionPage.evaluate((payload) =>
-      chrome.runtime.sendMessage({ type: 'CAPTURE_SNAPSHOT', payload }), captured,
-    )).resolves.toEqual({ reply: 'Capture snapshot received' });
-    await expect(extensionPage.evaluate((payload) =>
-      chrome.runtime.sendMessage({
-        type: 'CAPTURE_SNAPSHOT',
-        payload: { ...payload, phase: 'unsupported-consumption', reason: null },
-      }), captured,
-    )).resolves.toEqual({ reply: 'Invalid capture snapshot' });
+    if (!captured) throw new Error('Missing completed snapshot');
+    expect(await send({ type: 'CAPTURE_SNAPSHOT', payload: captured })).toEqual({
+      ok: false, error: 'Invalid capture sender',
+    });
+    expect(await send({
+      type: 'CAPTURE_SNAPSHOT',
+      payload: { ...captured, phase: 'unsupported-consumption', reason: null },
+    })).toEqual({ ok: false, error: 'Invalid message' });
 
     // Send an invalid page event followed by a valid one to verify the bridge filters only the invalid pair.
     await page.evaluate((payload) => {
@@ -206,6 +221,22 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
       ]),
     );
     expect(JSON.stringify(result.snapshots)).not.toContain('browser-fixture');
+    // Check the history returned by the real worker after the bridge forwards the stream snapshots.
+    const exported = await send({ type: 'EXPORT_HISTORY' });
+    expect(exported).toMatchObject({
+      ok: true,
+      history: [
+        { tabId, snapshot: { id: 'r4', phase: 'complete' } },
+        { tabId, snapshot: { id: 'r3', phase: 'unconfirmed-eof' } },
+        { tabId, snapshot: { id: 'r2', phase: 'cancelled' } },
+        { tabId, snapshot: { id: 'r1', phase: 'complete' } },
+      ],
+    });
+    expect(JSON.stringify(exported)).not.toContain('browser-fixture');
+    expect(await send({ type: 'CLEAR_HISTORY' })).toEqual({ ok: true });
+    expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
+      ok: true, capturing: false, active: [], history: [],
+    });
   } finally {
     await context.close();
   }
