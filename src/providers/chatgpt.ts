@@ -1,5 +1,5 @@
 import { hasRequestInitAccessor } from '../capture/request-init';
-import type { SseProviderAdapter } from '../capture/types';
+import type { SseProviderAdapter } from './types';
 
 // Rules for ChatGPT conversation fetches.
 export const chatgptAdapter = {
@@ -30,6 +30,7 @@ export const chatgptAdapter = {
 
   // Recognize ChatGPT SSE responses even with casing or parameters.
   classifyResponseProtocol(contentType) {
+    // Ignore parameters so only the response media type enables framing.
     const [mediaType] = contentType?.split(';', 1) ?? [];
     return mediaType?.trim().toLowerCase() === 'text/event-stream' ? 'SSE' : 'other';
   },

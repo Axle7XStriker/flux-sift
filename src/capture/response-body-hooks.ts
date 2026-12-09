@@ -1,0 +1,46 @@
+import type { RequestCapture } from './request-capture';
+
+// Detect Response operations that consume or replace a body outside the tracked stream reads.
+export function installResponseBodyHooks(
+  captureByStream: WeakMap<ReadableStream<unknown>, RequestCapture>,
+): void {
+  // Wrap methods here so Response instances retain their identity and native internal slots.
+  const responseProto = Response.prototype;
+  // Keep the native clone for delegation after installing its wrapper.
+  const clone = responseProto.clone;
+
+  // Let the application clone the response and stop measuring that body.
+  responseProto.clone = function (...args) {
+    // Identify the original body before cloning can replace it.
+    const state = this.body && captureByStream.get(this.body);
+    // Return the native clone to the application.
+    const out = clone.apply(this, args);
+    if (state) state.finish({ kind: 'unsupported-consumption', reason: 'clone' });
+    return out;
+  };
+
+  // Observe whole-body methods without reading the body independently.
+  function wrapBodyMethod<R>(native: (this: Response) => Promise<R>) {
+    // Delegate a whole-body read to its native method.
+    return function (this: Response, ...args: []) {
+      // Capture status belongs to the body the app is about to consume.
+      const state = this.body && captureByStream.get(this.body);
+      // A repeat read of a used body cannot take ownership from the active reader.
+      const wasUsed = state && this.bodyUsed;
+      // Preserve the native read promise and its rejection.
+      const promise = native.apply(this, args);
+      if (state && !wasUsed && this.bodyUsed) {
+        state.finish({ kind: 'unsupported-consumption', reason: 'body-method' });
+      }
+      return promise;
+    };
+  }
+
+  responseProto.text = wrapBodyMethod(responseProto.text);
+  responseProto.json = wrapBodyMethod(responseProto.json);
+  responseProto.arrayBuffer = wrapBodyMethod(responseProto.arrayBuffer);
+  responseProto.blob = wrapBodyMethod(responseProto.blob);
+  responseProto.formData = wrapBodyMethod(responseProto.formData);
+  if (typeof responseProto.bytes === 'function')
+    responseProto.bytes = wrapBodyMethod(responseProto.bytes);
+}
