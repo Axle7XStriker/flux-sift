@@ -1,0 +1,18 @@
+<section aria-label="FluxSift">
+  <header>
+    <h2>FluxSift</h2>
+    <div>
+      <button id="check">Check</button>
+      <button id="export">Export</button>
+      <button id="clear">Clear</button>
+    </div>
+  </header>
+  <small>Local · metadata only · v1.0.0</small>
+  <p id="hook" class="note"></p>
+  <div id="list"></div>
+  <p class="note">
+    Timing is browser-observed: fetch start, response headers and app-consumed SSE data.
+    Not model inference time or tokens. First event is not first generated token.
+    Decoded streams report text units, not bytes. Unread streams may remain pending.
+  </p>
+</section>

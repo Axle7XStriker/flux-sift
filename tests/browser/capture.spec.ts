@@ -1,11 +1,15 @@
 import { chromium, expect, test } from '@playwright/test';
 import { resolve } from 'node:path';
 
+// Load the packaged extension so this test covers the generated manifest and bundles.
 const extension = resolve('dist');
+// Provide a terminal SSE frame and multibyte content to exercise completion and byte counting.
 const payload = 'data: browser-fixture €\r\n\r\ndata: [DONE]\r\n\r\n';
+// Leave out the terminal marker so cancellation and EOF can be tested separately.
 const partialPayload = 'data: browser-fixture €\n\n';
 
 test('the installed extension measures ChatGPT SSE and distinguishes completion from interruption', async () => {
+  // Use a dedicated browser profile so the test runs with the unpacked extension installed.
   const context = await chromium.launchPersistentContext('', {
     executablePath: process.env.CHROME_EXECUTABLE_PATH,
     channel: 'chromium',
@@ -15,6 +19,7 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
   try {
     // Serve a controlled ChatGPT-origin page and response without sending any live traffic.
     await context.route('https://chatgpt.com/**', async (route) => {
+      // Separate the fixture page, supported capture traffic, and unrelated requests.
       const url = new URL(route.request().url());
       if (url.pathname === '/') {
         await route.fulfill({
@@ -31,10 +36,25 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
       }
     });
 
+    // Observe runtime messages in the packaged background service worker.
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+    await worker.evaluate(() => {
+      // Keep worker messages available for assertions after the page finishes reading.
+      const snapshots: unknown[] = [];
+      Reflect.set(globalThis, 'testCaptureSnapshots', snapshots);
+      chrome.runtime.onMessage.addListener((message) => {
+        if (message?.type === 'CAPTURE_SNAPSHOT') snapshots.push(message.payload);
+      });
+    });
+
+    // Navigate an extension-enabled tab to the controlled provider origin.
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto('https://chatgpt.com/');
+    // Collect page-side observations for comparison with overlay and worker results.
     const result = await page.evaluate(async () => {
+      // Record page events independently of the runtime message observer.
       const snapshots: unknown[] = [];
+      // Record readiness replies so the test can verify the page hook is active.
       const states: unknown[] = [];
       window.addEventListener('flux-sift:capture:v1', (event) => {
         if (event instanceof CustomEvent) snapshots.push(JSON.parse(event.detail));
@@ -44,18 +64,27 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
       });
       window.dispatchEvent(new Event('flux-sift:ping:v1'));
 
+      // Drive each stream through the page’s own reader while recording what it delivered.
       async function consume({ path, cancel }: { path: string; cancel: boolean }) {
+        // Use the fetch reference captured by the first page script to verify early injection.
         const startupFetch: unknown = Reflect.get(window, 'fetchAtPageStart');
         if (typeof startupFetch !== 'function') throw new Error('Page startup script did not run');
+        // Exercise a real Response body from the supported provider route.
         const response: Response = await Reflect.apply(startupFetch, window, [path, { method: 'POST' }]);
+        // Read through the same stream API the capture hook instruments.
         const reader = response.body?.getReader();
         if (!reader) throw new Error('Expected a response stream');
 
+        // Reassemble UTF-8 content across read boundaries.
         const decoder = new TextDecoder();
+        // Compare application-visible text against the fixture after capture.
         let text = '';
+        // Measure raw bytes independently of the capture metrics.
         let bytes = 0;
+        // Measure the number of chunks the application actually read.
         let chunks = 0;
         while (true) {
+          // Check each read result for payload delivery or end of stream.
           const read = await reader.read();
           if (read.done) break;
           bytes += read.value.byteLength;
@@ -69,11 +98,17 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
         return { text: text + decoder.decode(), bytes, chunks };
       }
 
+      // Exercise normal EOF after the terminal marker.
       const complete = await consume({ path: '/backend-api/f/conversation', cancel: false });
+      // Exercise cancellation before a terminal marker arrives.
       const interrupted = await consume({ path: '/backend-api/f/conversation?partial', cancel: true });
+      // Exercise EOF without a terminal marker.
       const eof = await consume({ path: '/backend-api/f/conversation?partial', cancel: false });
+      // Exercise cancellation after the terminal marker arrives.
       const terminalCancel = await consume({ path: '/backend-api/f/conversation', cancel: true });
+      // Record the event count before sending unsupported traffic.
       const snapshotCount = snapshots.length;
+      // Verify an unsupported request still works without triggering capture.
       const unrelated = await fetch('/unrelated', { method: 'POST' });
       return {
         complete,
@@ -86,6 +121,16 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
         unrelated: await unrelated.text(),
       };
     });
+
+    // Confirm the overlay receives the same capture data as the extension worker.
+    const panel = page.locator('#flux-sift-panel');
+    await expect(panel.locator('#hook')).toHaveText('Capture hook: active');
+    await expect(panel.locator('article[data-request="r1"] h3')).toHaveText('r1 · complete · 200 · SSE');
+    await expect(panel.locator('article')).toHaveCount(4);
+    await expect(panel).toHaveCSS('position', 'fixed');
+    await expect.poll(() =>
+      worker.evaluate(() => Reflect.get(globalThis, 'testCaptureSnapshots')),
+    ).toContainEqual(expect.objectContaining({ id: 'r1', phase: 'complete' }));
 
     expect(result.states).toEqual([{ version: '1.0.0', hook: 'active' }]);
     expect(result.complete.text).toBe(payload);
