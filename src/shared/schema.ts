@@ -2,43 +2,57 @@ import type { RequestMetrics } from "./metrics";
 
 // Keep the producer’s response labels aligned with the values accepted by consumers.
 const protocols = ['unknown', 'SSE', 'other'] as const;
+// Protocol recorded before and after response headers.
 export type ResponseProtocol = (typeof protocols)[number];
 
 // Share the raw read modes with their decoded counterparts.
 const streamReadModes = ['reader', 'iterator'] as const;
+// Ways the application can consume a tracked stream.
 export type StreamReadMode = (typeof streamReadModes)[number];
 // Accept the full set of body observations, including reads through a decoder.
 const modes = [
   'unread', ...streamReadModes, 'decoded',
   ...streamReadModes.map((mode) => `decoded-${mode}` as const),
 ] as const;
+// Consumption method and whether a decoder sits upstream.
 type BodyConsumptionMode = (typeof modes)[number];
 
 // Use the same operation names for final outcomes and wire reasons.
 const unsupportedBodyOperations = ['pipe-through', 'pipe-to', 'tee', 'clone', 'body-method'] as const;
+// Native operations capture cannot follow.
 type UnsupportedBodyOperation = (typeof unsupportedBodyOperations)[number];
-// Allow consumers to distinguish unsupported operations from interruptions.
-const reasons = [
-  null, ...unsupportedBodyOperations,
-  'terminal-marker-abort', 'terminal-marker-cancel', 'iterator-released',
-] as const;
-type CaptureReason = (typeof reasons)[number];
+// Reuse the outcome label that requires an operation reason.
+const unsupportedConsumption = 'unsupported-consumption';
+
+// List the only non-null reasons the capture hook can publish for each phase.
+const phaseReasons = {
+  [unsupportedConsumption]: unsupportedBodyOperations,
+  complete: ['terminal-marker-abort', 'terminal-marker-cancel'],
+  partial: ['iterator-released'],
+} as const;
+// Optional detail attached to a progress or final snapshot.
+type CaptureReason = (typeof phaseReasons)[keyof typeof phaseReasons][number] | null;
 
 // Keep in-flight phases available to consumers without treating them as final outcomes.
 const progressPhases = ['pending', 'headers', 'streaming', 'partial'] as const;
+// Snapshots emitted before a request is finalized.
+type CaptureProgressPhase = (typeof progressPhases)[number];
 // Separate outcomes that can be emitted without a reason from those that require one.
 const finalPhasesWithoutReason = [
   'complete', 'unconfirmed-eof', 'fetch-error', 'http-error',
   'unsupported-body', 'aborted', 'cancelled', 'read-error',
 ] as const;
-// Reuse the outcome label that requires an operation reason.
-const unsupportedConsumption = 'unsupported-consumption';
+// Final outcomes that need no caller-supplied reason.
+type FinalPhaseWithoutReason = (typeof finalPhasesWithoutReason)[number];
+
 // Validate snapshots against all phases the capture producer can emit.
 const phases = [...progressPhases, ...finalPhasesWithoutReason, unsupportedConsumption] as const;
-type CapturePhase = (typeof phases)[number];
+// Lifecycle labels sent on the metrics event.
+type CapturePhase = CaptureProgressPhase | CaptureOutcome['kind'];
 
+// Finalization input. Unsupported consumption requires a reason.
 export type CaptureOutcome =
-  | { kind: (typeof finalPhasesWithoutReason)[number] }
+  | { kind: FinalPhaseWithoutReason }
   | { kind: typeof unsupportedConsumption; reason: UnsupportedBodyOperation };
 
 // Metadata published to the panel for one request.
@@ -73,6 +87,31 @@ function isMetric(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
 }
 
+// Mirror the producer’s phase and reason rules at the snapshot boundary.
+function isCaptureReason(phase: CapturePhase, value: unknown): value is CaptureReason {
+  if (value === null) return phase !== unsupportedConsumption;
+
+  switch (phase) {
+    case unsupportedConsumption:
+    case 'complete':
+    case 'partial':
+      return isOneOf<CaptureReason>(phaseReasons[phase], value);
+    default:
+      return false;
+  }
+}
+
+// Counters measure whole units and may be unavailable on some read paths.
+function isCounter(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isInteger(value) && value >= 0);
+}
+
+// Fetch uses zero for opaque responses and has no status before headers arrive.
+function isHttpStatus(value: unknown): value is number | null {
+  return value === null || value === 0 ||
+    (typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599);
+}
+
 // Give all snapshot consumers the same validation and metadata allowlist.
 export function parseCaptureSnapshot(value: unknown): CaptureSnapshot | undefined {
   if (!isRecord(value)) return;
@@ -84,7 +123,7 @@ export function parseCaptureSnapshot(value: unknown): CaptureSnapshot | undefine
     !isOneOf(protocols, protocol) ||
     !isOneOf(['conversation', 'conversation-f'], route) ||
     !isOneOf(modes, mode) ||
-    !isOneOf(reasons, reason) ||
+    !isCaptureReason(phase, reason) ||
     !isRecord(metrics)
   ) return;
 
@@ -92,8 +131,8 @@ export function parseCaptureSnapshot(value: unknown): CaptureSnapshot | undefine
   const { elapsedMs, headersMs, firstReadMs, firstEventMs, status, bodyBytes, chunks, sseEvents, decodedUnits } = metrics;
   if (
     !isMetric(elapsedMs) || !isMetric(headersMs) || !isMetric(firstReadMs) ||
-    !isMetric(firstEventMs) || !isMetric(status) || !isMetric(bodyBytes) ||
-    !isMetric(chunks) || !isMetric(sseEvents) || !isMetric(decodedUnits)
+    !isMetric(firstEventMs) || !isHttpStatus(status) || !isCounter(bodyBytes) ||
+    !isCounter(chunks) || !isCounter(sseEvents) || !isCounter(decodedUnits)
   ) return;
 
   return {

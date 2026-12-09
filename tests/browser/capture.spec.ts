@@ -1,5 +1,6 @@
 import { chromium, expect, test } from '@playwright/test';
 import { resolve } from 'node:path';
+import type { CaptureSnapshot } from '../../src/shared/schema';
 
 // Load the packaged extension so this test covers the generated manifest and bundles.
 const extension = resolve('dist');
@@ -53,7 +54,7 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
     // Collect page-side observations for comparison with worker results.
     const result = await page.evaluate(async () => {
       // Record page events independently of the runtime message observer.
-      const snapshots: unknown[] = [];
+      const snapshots: CaptureSnapshot[] = [];
       // Record readiness replies so the test can verify the page hook is active.
       const states: unknown[] = [];
       window.addEventListener('flux-sift:capture:v1', (event) => {
@@ -125,6 +126,39 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
     await expect.poll(() =>
       worker.evaluate(() => Reflect.get(globalThis, 'testCaptureSnapshots')),
     ).toContainEqual(expect.objectContaining({ id: 'r1', phase: 'complete' }));
+
+    // Use the packaged manifest document to send runtime messages from an extension page.
+    const extensionPage = await context.newPage();
+    await extensionPage.goto(new URL('/manifest.json', worker.url()).href);
+    // Reuse metadata emitted by the real capture hook for the direct worker checks.
+    const captured = result.snapshots.find(
+      (snapshot) => snapshot?.id === 'r1' && snapshot.phase === 'complete',
+    );
+    expect(captured).toBeDefined();
+    await expect(extensionPage.evaluate((payload) =>
+      chrome.runtime.sendMessage({ type: 'CAPTURE_SNAPSHOT', payload }), captured,
+    )).resolves.toEqual({ reply: 'Capture snapshot received' });
+    await expect(extensionPage.evaluate((payload) =>
+      chrome.runtime.sendMessage({
+        type: 'CAPTURE_SNAPSHOT',
+        payload: { ...payload, phase: 'unsupported-consumption', reason: null },
+      }), captured,
+    )).resolves.toEqual({ reply: 'Invalid capture snapshot' });
+
+    // Send an invalid page event followed by a valid one to verify the bridge filters only the invalid pair.
+    await page.evaluate((payload) => {
+      window.dispatchEvent(new CustomEvent('flux-sift:capture:v1', {
+        detail: JSON.stringify({ ...payload, id: 'r8', phase: 'aborted', reason: 'terminal-marker-abort' }),
+      }));
+      window.dispatchEvent(new CustomEvent('flux-sift:capture:v1', {
+        detail: JSON.stringify({ ...payload, id: 'r9', phase: 'complete', reason: 'terminal-marker-abort' }),
+      }));
+    }, captured);
+    await expect.poll(() =>
+      worker.evaluate(() => Reflect.get(globalThis, 'testCaptureSnapshots')),
+    ).toContainEqual(expect.objectContaining({ id: 'r9', reason: 'terminal-marker-abort' }));
+    expect(await worker.evaluate(() => Reflect.get(globalThis, 'testCaptureSnapshots')))
+      .not.toContainEqual(expect.objectContaining({ id: 'r8' }));
 
     expect(result.states).toEqual([{ version: '1.0.0', hook: 'active' }]);
     expect(result.complete.text).toBe(payload);

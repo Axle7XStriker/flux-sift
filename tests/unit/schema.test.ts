@@ -59,3 +59,31 @@ test('rejects invalid labels and non-finite metrics from the page', () => {
   expect(parseCaptureSnapshot({ ...snapshot, reason: 'unknown' })).toBeUndefined();
   expect(parseCaptureSnapshot({ ...snapshot, metrics: { ...metrics, chunks: Infinity } })).toBeUndefined();
 });
+
+test.each([
+  ['unsupported-consumption', null],
+  ['complete', 'tee'],
+  ['aborted', 'terminal-marker-abort'],
+  ['streaming', 'iterator-released'],
+])('rejects phase %s with reason %s when the hook cannot emit that pair', (phase, reason) => {
+  expect(parseCaptureSnapshot({ ...snapshot, phase, reason })).toBeUndefined();
+});
+
+test.each([
+  ['complete', 'terminal-marker-abort'],
+  ['complete', 'terminal-marker-cancel'],
+  ['partial', 'iterator-released'],
+])('accepts phase %s with its supported reason %s', (phase, reason) => {
+  expect(parseCaptureSnapshot({ ...snapshot, phase, reason })).toEqual({ ...snapshot, phase, reason });
+});
+
+test.each([
+  ['bodyBytes', 1.5], ['chunks', 0.5], ['sseEvents', 0.5], ['decodedUnits', 1.5],
+  ['status', 900], ['status', 99], ['status', 200.5],
+])('rejects an out-of-domain %s value of %s', (field, value) => {
+  expect(parseCaptureSnapshot({ ...snapshot, metrics: { ...metrics, [field]: value } })).toBeUndefined();
+});
+
+test.each([null, 0, 100, 599])('accepts an observable or unavailable status of %s', (status) => {
+  expect(parseCaptureSnapshot({ ...snapshot, metrics: { ...metrics, status } })).toBeDefined();
+});
