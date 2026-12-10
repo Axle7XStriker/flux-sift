@@ -44,15 +44,25 @@ async function readHistory(): Promise<RequestRecord[]> {
   // Rebuild stored records from allowed fields so malformed entries cannot block newer captures.
   const records: RequestRecord[] = [];
   for (const entry of history) {
-    if (!isRecord(entry)) continue;
-    const { tabId, documentId, generation } = entry;
-    const snapshot = parseCaptureSnapshot(entry.snapshot);
-    if (!isTabId(tabId) || typeof documentId !== 'string' || !documentId ||
-        typeof generation !== 'string' || !generation || !snapshot || isProgressPhase(snapshot.phase)) continue;
-    records.push({ tabId, documentId, generation, snapshot });
+    // Keep only finalized, allowlisted records in the durable history.
+    const record = parseStoredRequest(entry);
+    if (!record || isProgressPhase(record.snapshot.phase)) continue;
+    records.push(record);
     if (records.length === historyLimit) break;
   }
   return records;
+}
+
+// Validate metadata loaded from storage before exposing it in worker replies.
+function parseStoredRequest(entry: unknown): RequestRecord | undefined {
+  if (!isRecord(entry)) return;
+  // Read only the identity and snapshot fields the worker owns.
+  const { tabId, documentId, generation } = entry;
+  // Reuse capture validation to reject incomplete or obsolete metrics.
+  const snapshot = parseCaptureSnapshot(entry.snapshot);
+  if (!isTabId(tabId) || typeof documentId !== 'string' || !documentId ||
+      typeof generation !== 'string' || !generation || !snapshot) return;
+  return { tabId, documentId, generation, snapshot };
 }
 
 // Distinguish identical page-local request IDs across tabs, documents, and recording generations.
@@ -153,7 +163,12 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
       // Hide active entries whose final snapshot was committed before an interrupted session write.
       const archived = new Set(history.map(requestKey));
       // Return only requests still in progress for this tab.
-      const active = Object.values(recording?.active ?? {}).filter((record) => !archived.has(requestKey(record)));
+      const active = Object.values(recording?.active ?? {}).flatMap((entry) => {
+        // Skip malformed session entries without losing the tab's recording state.
+        const record = parseStoredRequest(entry);
+        return record && record.tabId === message.tabId && record.generation === recording?.generation &&
+          isProgressPhase(record.snapshot.phase) && !archived.has(requestKey(record)) ? [record] : [];
+      });
       return { ok: true, capturing: Boolean(recording?.generation), active, history };
     }
 
@@ -251,4 +266,9 @@ chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, documentId }) =>
     recording.lastStarted = lastStarted === undefined ? {} : { [documentId]: lastStarted };
     await chrome.storage.session.set({ recordings });
   });
+});
+
+// Make the toolbar action open the side panel as soon as the extension is installed or updated.
+chrome.runtime.onInstalled.addListener(() => {
+  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
 });

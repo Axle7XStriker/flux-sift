@@ -10,9 +10,14 @@ export default defineManifest(async (env) => ({
   name: env.mode === 'development' ? '[DEV] FluxSift' : 'FluxSift',
   version: version,
   description: 'Local, metadata-only profiling of supported ChatGPT fetch streams.',
-  minimum_chrome_version: '111',
+  minimum_chrome_version: '114',
   background: {
     service_worker: 'src/background/index.ts',
+  },
+  // The toolbar action opens the extension page in Chrome's side panel.
+  action: { default_title: 'Open FluxSift' },
+  side_panel: {
+    default_path: 'src/panel/index.html',
   },
   content_scripts: [
     {
@@ -29,6 +34,7 @@ export default defineManifest(async (env) => ({
       world: 'ISOLATED',
     },
   ],
-  // Observe top-level commits so active records do not outlive their document.
-  permissions: ['storage', 'webNavigation'],
+  // Identify supported tabs without requesting access to every tab's URL.
+  host_permissions: ['https://chatgpt.com/*'],
+  permissions: ['sidePanel', 'storage', 'webNavigation'],
 }));
