@@ -1,6 +1,12 @@
 # FluxSift
 
-FluxSift is a Chrome extension that profiles supported ChatGPT requests in the side panel. It records request timing, HTTP status, stream counters, and completion state. Recordings stay in Chrome storage unless you export them.
+When a ChatGPT response feels slow or stops early, the chat alone gives you little detail about where the wait happened or how the stream ended. FluxSift records when response headers arrive, when the page reads the first data, and whether the stream reaches its completion marker.
+
+FluxSift runs in Chrome's side panel. Select a request to inspect its timing, HTTP status, stream counters, and outcome. Recordings stay in Chrome storage unless you export them.
+
+![FluxSift side panel showing request history, a completed SSE request, and its timing breakdown](docs/side-panel.png)
+
+The screenshot shows the extension running against a local test fixture.
 
 [Install from source](#install-from-source) · [Record a request](#record-a-request) · [Develop and test](#develop-and-test) · [Architecture](#architecture) · [Troubleshooting](#troubleshooting)
 
@@ -93,6 +99,15 @@ flowchart LR
 | [`src/shared`](src/shared) | Defines the snapshot schema, metric fields, event names, and worker messages used across browser contexts. |
 | [`src/background`](src/background) | Validates snapshots again, checks Chrome's sender identity, admits requests for opted-in tabs, and serializes recording and storage operations. |
 | [`src/panel`](src/panel) | Queries the active tab and worker state, refreshes on tab or storage changes, renders request details, and downloads JSON exports. |
+
+### Design decisions
+
+| Decision | Consequence |
+| --- | --- |
+| Observe the reads ChatGPT already makes. | FluxSift can measure when the page receives data without consuming a second stream. Measurements depend on the page's fetch and body APIs. |
+| Split capture and extension access across browser worlds. | The page-world script can observe native calls. The isolated bridge and worker validate the metadata that enters extension storage. |
+| Use a provider adapter for route and completion rules. | The capture path can use ChatGPT's completion signal. Provider changes to routes or framing can reduce coverage. |
+| Store request metadata locally after per-tab opt-in. | The panel can show recent history without a backend. The history has a fixed bound and content is excluded from exports. |
 
 ### Request lifecycle and storage
 
