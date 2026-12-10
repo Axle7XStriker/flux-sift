@@ -252,3 +252,8 @@ chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, documentId }) =>
     await chrome.storage.session.set({ recordings });
   });
 });
+
+// Make the toolbar action open the side panel as soon as the extension is installed or updated.
+chrome.runtime.onInstalled.addListener(() => {
+  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+});

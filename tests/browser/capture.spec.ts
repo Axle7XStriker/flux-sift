@@ -1,4 +1,5 @@
 import { chromium, expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { Message, WorkerResponse } from '../../src/shared/messages';
 import type { CaptureSnapshot } from '../../src/shared/schema';
@@ -10,7 +11,7 @@ const payload = 'data: browser-fixture €\r\n\r\ndata: [DONE]\r\n\r\n';
 // Leave out the terminal marker so cancellation and EOF can be tested separately.
 const partialPayload = 'data: browser-fixture €\n\n';
 
-test('the installed extension measures ChatGPT SSE and distinguishes completion from interruption', async () => {
+test('the installed extension records and manages ChatGPT SSE from the side panel', async () => {
   // Use a dedicated browser profile so the test runs with the unpacked extension installed.
   const context = await chromium.launchPersistentContext('', {
     executablePath: process.env.CHROME_EXECUTABLE_PATH,
@@ -62,14 +63,21 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
 
     // Run recording and history commands from a trusted extension document.
     const controls = await context.newPage();
-    await controls.goto(new URL('/manifest.json', worker.url()).href);
+    await controls.goto(new URL('/src/panel/index.html', worker.url()).href);
+    await page.bringToFront();
+    // Verify Chrome wires the toolbar action to the packaged side panel.
+    expect(await worker.evaluate(() => chrome.sidePanel.getPanelBehavior())).toEqual({
+      openPanelOnActionClick: true,
+    });
     // Exercise the packaged worker through Chrome messaging, as an extension client would.
     const send = (message: Message) =>
       controls.evaluate((command): Promise<WorkerResponse> => chrome.runtime.sendMessage(command), message);
     expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
       ok: true, capturing: false, active: [], history: [],
     });
-    expect(await send({ type: 'SET_CAPTURING', tabId, enabled: true })).toEqual({ ok: true });
+    await expect(controls.getByRole('status')).toHaveText('Recording off · ChatGPT');
+    await controls.getByRole('button', { name: 'Start recording' }).click();
+    await expect(controls.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
 
     // Fail the first archive write to exercise retry across the real bridge and worker.
     await worker.evaluate(() => {
@@ -245,16 +253,47 @@ test('the installed extension measures ChatGPT SSE and distinguishes completion 
     const exported = await send({ type: 'EXPORT_HISTORY' });
     expect(JSON.stringify(exported)).not.toContain('browser-fixture');
 
+    // Inspect a specific completed request and download the same history through the panel.
+    const list = controls.getByLabel('Requests');
+    await expect(list.locator('option')).toHaveCount(4);
+    // Select by the full option value to exercise the panel's request lookup.
+    const cancelled = list.locator('option').filter({ hasText: 'r2 · cancelled' });
+    await list.selectOption(await cancelled.getAttribute('value') ?? '');
+    await expect(controls.getByRole('heading', { name: 'r2 · cancelled' })).toBeVisible();
+    await expect(controls.getByText('First SSE event')).toBeVisible();
+
+    // A non-provider tab disables recording controls while preserving global history.
+    await controls.bringToFront();
+    await expect(controls.getByRole('status')).toHaveText('Open ChatGPT to record requests.');
+    await expect(controls.getByRole('button', { name: 'Start recording' })).toBeDisabled();
+    await expect(controls.getByRole('heading', { name: 'r2 · cancelled' })).toBeVisible();
+    await page.bringToFront();
+    await expect(controls.getByRole('status')).toHaveText('Recording · ChatGPT');
+
+    // Compare the JSON downloaded from the panel to the worker's export.
+    const downloaded = controls.waitForEvent('download');
+    await controls.getByRole('button', { name: 'Export JSON' }).click();
+    // Inspect the actual file written by Chromium.
+    const report = await downloaded;
+    expect(report.suggestedFilename()).toBe('flux-sift-history.json');
+    expect(JSON.parse(await readFile(await report.path(), 'utf8'))).toEqual(
+      expect.objectContaining({ history: 'history' in exported ? exported.history : undefined }),
+    );
+
     // Leave an SSE response unread so only navigation can retire its active record.
     await page.evaluate(async () => { await fetch('/backend-api/f/conversation', { method: 'POST' }); });
     await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
       capturing: true, active: [{ snapshot: { id: 'r5', phase: 'headers' } }],
     });
+    await expect(list.locator('option').filter({ hasText: 'r5 · headers' })).toHaveCount(1);
     await page.reload();
     await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
       ...exported, capturing: true, active: [],
     });
-    expect(await send({ type: 'CLEAR_HISTORY' })).toEqual({ ok: true });
+    controls.once('dialog', (dialog) => void dialog.accept());
+    await controls.getByRole('button', { name: 'Clear history' }).click();
+    await expect(controls.getByText('No recorded requests.')).toBeVisible();
+    await expect(controls.getByRole('button', { name: 'Start recording' })).toBeEnabled();
     expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
       ok: true, capturing: false, active: [], history: [],
     });

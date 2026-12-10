@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FluxSift</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script type="module" src="./index.ts"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>FluxSift</h1>
+        <button id="record" type="button" disabled>Start recording</button>
+      </header>
+      <p id="status" role="status">Loading recording state…</p>
+      <p id="error" role="alert" hidden></p>
+
+      <label for="requests">Requests</label>
+      <select id="requests" size="6" disabled></select>
+      <p id="empty">No recorded requests.</p>
+      <article id="details" hidden></article>
+
+      <footer>
+        <button id="export" type="button" disabled>Export JSON</button>
+        <button id="clear" type="button" disabled>Clear history</button>
+      </footer>
+    </main>
+  </body>
+</html>

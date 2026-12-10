@@ -1,8 +1,8 @@
 import type { CaptureSnapshot } from "./schema";
 
-// Window events carry JSON metadata between the page hook and the overlay.
+// Window events carry JSON metadata from the page hook to the isolated bridge.
 export const CAPTURE_EVENT = 'flux-sift:capture:v1';
-// The panel requests a fresh status when it mounts or the user checks the hook.
+// Capture diagnostics can request the current hook status.
 export const PING_EVENT = 'flux-sift:ping:v1';
 // Capture answers with its version and whether its fetch wrapper is still installed.
 export const READY_EVENT = 'flux-sift:ready:v1';

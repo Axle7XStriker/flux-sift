@@ -1,0 +1,127 @@
+import type { RequestRecord } from '../shared/messages';
+
+// Keep the list and selected request details in sync when a snapshot changes.
+interface RequestView {
+  // Preserve the selected item's identity across worker refreshes.
+  requests: HTMLSelectElement;
+  // Show the measurements for the selected request.
+  details: HTMLElement;
+  // Explain why no details appear before the first capture.
+  empty: HTMLElement;
+  // Display in-progress requests for the current tab.
+  active: RequestRecord[];
+  // Display completed requests across tabs in the worker's order.
+  history: RequestRecord[];
+}
+
+// Keep page-local IDs distinct across documents, tabs, and recording sessions.
+function requestKey({ tabId, documentId, generation, snapshot }: RequestRecord): string {
+  return JSON.stringify([tabId, documentId, generation, snapshot.id]);
+}
+
+// Distinguish an unavailable time from a measured zero.
+function milliseconds(value: number | null): string {
+  return value === null ? '—' : `${value} ms`;
+}
+
+// Show the waiting and streaming intervals on the same time scale.
+function renderTimeline(metrics: RequestRecord['snapshot']['metrics']): HTMLElement {
+  // Keep the text description available when colors are hard to distinguish.
+  const timeline = document.createElement('div');
+  timeline.className = 'timeline';
+  // Compare the first complete SSE event with the full observation time.
+  const { elapsedMs, firstEventMs } = metrics;
+  if (elapsedMs === null || elapsedMs === 0) return timeline;
+
+  // Treat requests with no SSE event as waiting throughout the observation.
+  const waiting = Math.min(firstEventMs ?? elapsedMs, elapsedMs);
+  // Use a native meter so the waiting fraction remains accessible.
+  const meter = document.createElement('meter');
+  meter.min = 0;
+  meter.max = elapsedMs;
+  meter.value = waiting;
+  meter.setAttribute('aria-label', 'Observed time before the first SSE event');
+  timeline.append(meter, `Waiting ${milliseconds(waiting)} · Streaming ${milliseconds(elapsedMs - waiting)}`);
+  return timeline;
+}
+
+// Format one worker record without depending on how the capture hook produced it.
+function renderDetails(details: HTMLElement, request: RequestRecord) {
+  // Keep lifecycle, transport details, and measurements together.
+  const { snapshot } = request;
+  // Read the worker's cumulative measurements once for all displayed fields.
+  const { metrics } = snapshot;
+  // Show the request identity and outcome above its measurements.
+  const title = document.createElement('h2');
+  title.textContent = `${snapshot.id} · ${snapshot.phase}`;
+  // Show protocol and HTTP status alongside any outcome detail.
+  const summary = document.createElement('p');
+  summary.textContent = [snapshot.protocol, metrics.status, snapshot.reason].filter((value) => value !== null).join(' · ');
+
+  // Pair each measurement with its label for assistive technology.
+  const grid = document.createElement('dl');
+  // Use the units reported for the request's actual body consumption mode.
+  const readings: [string, string][] = [
+    ['Response headers', milliseconds(metrics.headersMs)],
+    ['First body read', milliseconds(metrics.firstReadMs)],
+    ['First SSE event', milliseconds(metrics.firstEventMs)],
+    ['Observed duration', milliseconds(metrics.elapsedMs)],
+    [metrics.bodyBytes === null ? 'Decoded UTF-16 units' : 'Body bytes', String(metrics.bodyBytes ?? metrics.decodedUnits ?? '—')],
+    ['Read chunks / SSE events', `${metrics.chunks ?? '—'} / ${metrics.sseEvents ?? '—'}`],
+  ];
+  for (const [label, value] of readings) {
+    // Keep each label and value together as the panel resizes.
+    const cell = document.createElement('div');
+    // Give the measurement a semantic name.
+    const caption = document.createElement('dt');
+    // Associate the formatted value with its caption.
+    const reading = document.createElement('dd');
+    caption.textContent = label;
+    reading.textContent = value;
+    cell.append(caption, reading);
+    grid.append(cell);
+  }
+  details.replaceChildren(title, summary, grid, renderTimeline(metrics));
+}
+
+// Keep the same selection as a request moves from active requests to history.
+export function renderRequests({ requests, details, empty, active, history }: RequestView) {
+  // Remember the selection before replacing the snapshot's options.
+  const selected = requests.value;
+  // Resolve the selected option back to the record that owns its measurements.
+  const records = new Map<string, RequestRecord>();
+  requests.replaceChildren();
+
+  // Append each group in worker order, putting the newest active request first.
+  for (const [label, entries] of [['Current tab · Active', [...active].reverse()], ['History', history]] as const) {
+    if (!entries.length) continue;
+    // Keep global history distinguishable from the active tab's requests.
+    const group = document.createElement('optgroup');
+    group.label = label;
+    for (const entry of entries) {
+      // Use the full worker identity because display IDs can repeat.
+      const key = requestKey(entry);
+      // Give users enough context to choose an individual request.
+      const { snapshot } = entry;
+      group.append(new Option(`${snapshot.id} · ${snapshot.phase} · ${milliseconds(snapshot.metrics.elapsedMs)} · Tab ${entry.tabId}`, key));
+      records.set(key, entry);
+    }
+    requests.append(group);
+  }
+
+  // Default to the latest request after a clear or a tab change removes the selection.
+  requests.value = records.has(selected) ? selected : (requests.options[0]?.value ?? '');
+  requests.disabled = records.size === 0;
+  empty.hidden = records.size > 0;
+
+  // Render a selection from the same snapshot that populated the list.
+  function showSelection() {
+    // Resolve the current option to its worker record.
+    const request = records.get(requests.value);
+    details.hidden = !request;
+    if (request) renderDetails(details, request);
+    else details.replaceChildren();
+  }
+  requests.onchange = showSelection;
+  showSelection();
+}
