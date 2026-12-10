@@ -285,7 +285,13 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
     await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
       capturing: true, active: [{ snapshot: { id: 'r5', phase: 'headers' } }],
     });
-    await expect(list.locator('option').filter({ hasText: 'r5 · headers' })).toHaveCount(1);
+    // Switching tabs temporarily hides active requests without losing the chosen one.
+    const active = list.locator('option').filter({ hasText: 'r5 · headers' });
+    await list.selectOption(await active.getAttribute('value') ?? '');
+    await controls.bringToFront();
+    await expect(active).toHaveCount(0);
+    await page.bringToFront();
+    await expect(controls.getByRole('heading', { name: 'r5 · headers' })).toBeVisible();
     await page.reload();
     await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
       ...exported, capturing: true, active: [],
@@ -297,6 +303,105 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
     expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
       ok: true, capturing: false, active: [], history: [],
     });
+    // Commit a non-provider document while an image blocks the load event.
+    await context.route('https://example.com/', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><p>Other site</p><img src="/pending.png">',
+    }));
+    await context.route('https://example.com/pending.png', () => new Promise(() => {}));
+    await page.goto('https://example.com/', { waitUntil: 'domcontentloaded' });
+    await expect(controls.getByRole('status')).toHaveText('Open ChatGPT to record requests.');
+    await expect(controls.getByRole('button', { name: 'Start recording' })).toBeDisabled();
+  } finally {
+    await context.close();
+  }
+});
+
+test('the panel recovers from storage errors and preserves history browsing', async () => {
+  // Verify recovery through the packaged extension and real Chrome storage notifications.
+  const context = await chromium.launchPersistentContext('', {
+    executablePath: process.env.CHROME_EXECUTABLE_PATH,
+    channel: 'chromium',
+    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+  });
+
+  try {
+    await context.route('https://chatgpt.com/**', (route) => route.fulfill({
+      contentType: 'text/html', body: '<!doctype html><p>ChatGPT fixture</p>',
+    }));
+    // Use a provider tab and a panel document in the same browser window.
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+    const page = context.pages()[0] ?? await context.newPage();
+    const panel = await context.newPage();
+    await page.goto('https://chatgpt.com/');
+    await panel.goto(new URL('/src/panel/index.html', worker.url()).href);
+    await page.bringToFront();
+    await panel.getByRole('button', { name: 'Start recording' }).click();
+    // Keep the Stop assertion available throughout storage failure and recovery.
+    const stop = panel.getByRole('button', { name: 'Stop recording' });
+    await expect(stop).toBeEnabled();
+
+    await worker.evaluate(async () => {
+      // Seed a list long enough to scroll and use repeated page-local request IDs.
+      const history = Array.from({ length: 100 }, (_, index) => ({
+        tabId: 1, documentId: `doc-${index}`, generation: 'old',
+        snapshot: {
+          id: 'r1', seq: 2, phase: 'complete', protocol: 'SSE', route: 'conversation',
+          mode: 'reader', reason: null,
+          metrics: {
+            elapsedMs: 160, headersMs: 1, firstReadMs: 2, firstEventMs: 3,
+            status: 200, bodyBytes: index, chunks: 1, sseEvents: 1, decodedUnits: null,
+          },
+        },
+      }));
+      // Seed an incomplete persisted entry to exercise the worker's read boundary.
+      const { recordings } = await chrome.storage.session.get('recordings');
+      for (const [id, recording] of Object.entries(recordings)) {
+        Object.assign(recording.active, {
+          invalid: { tabId: Number(id), documentId: 'current', generation: recording.generation,
+            snapshot: { id: 'r2', phase: 'headers' } },
+        });
+      }
+      await chrome.storage.session.set({ recordings });
+      await chrome.storage.local.set({ history });
+    });
+
+    // Compare visible option labels, which must distinguish otherwise identical records.
+    const list = panel.getByRole('listbox', { name: 'Requests' });
+    await expect(list.locator('option')).toHaveCount(100);
+    await expect(list.locator('option').first()).toContainText('Doc doc-0');
+    await expect(list.locator('option').nth(1)).toContainText('Doc doc-1');
+    await expect(stop).toBeEnabled();
+
+    // Scroll independently of the selected row before triggering a redraw.
+    const scrollTop = await list.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+      return element.scrollTop;
+    });
+    expect(scrollTop).toBeGreaterThan(100);
+
+    await worker.evaluate(async () => {
+      // Reject exactly one storage read while keeping the existing snapshot intact.
+      const read = chrome.storage.session.get.bind(chrome.storage.session);
+      chrome.storage.session.get = () => {
+        chrome.storage.session.get = read;
+        return Promise.reject(new Error('Fixture snapshot failure'));
+      };
+      const { history } = await chrome.storage.local.get('history');
+      await chrome.storage.local.set({ history: history.slice(0, 99) });
+    });
+    await expect(panel.getByRole('alert')).toHaveText('Storage operation failed');
+    await expect(stop).toBeEnabled();
+
+    await worker.evaluate(async () => {
+      // Change history again so the panel can recover through its normal refresh.
+      const { history } = await chrome.storage.local.get('history');
+      await chrome.storage.local.set({ history: history.slice(0, 98) });
+    });
+    await expect(list.locator('option')).toHaveCount(98);
+    await expect(panel.getByRole('alert')).toBeHidden();
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(scrollTop - 100);
+    await expect(stop).toBeEnabled();
   } finally {
     await context.close();
   }

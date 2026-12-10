@@ -42,6 +42,8 @@ let pendingRefresh: Promise<void> | undefined;
 let refreshRequested = false;
 // Discard responses for a tab that is no longer current.
 let tabRevision = 0;
+// Remember which failure a successful snapshot can clear.
+let errorSource: 'refresh' | 'command' | undefined;
 
 // Update enablement when a snapshot arrives or a command starts or finishes.
 function updateControls() {
@@ -51,7 +53,8 @@ function updateControls() {
 }
 
 // Make browser and worker errors visible without replacing request details.
-function showError(cause: unknown) {
+function showError(cause: unknown, source: typeof errorSource) {
+  errorSource = source;
   error.textContent = cause instanceof Error ? cause.message : 'FluxSift could not complete the operation.';
   error.hidden = false;
 }
@@ -68,11 +71,11 @@ function refresh(): Promise<void> {
 
 // Serialize reads while allowing tab changes to invalidate a response in flight.
 async function refreshSnapshots() {
-  try {
-    while (refreshRequested) {
-      refreshRequested = false;
-      // Remember which tab selection this read belongs to.
-      const revision = tabRevision;
+  while (refreshRequested) {
+    refreshRequested = false;
+    // Remember which tab selection this read belongs to.
+    const revision = tabRevision;
+    try {
       // Query this window's active tab even if another Chrome window has focus.
       const { id: windowId } = await panelWindow;
       // Chrome supplies the tab's URL on supported hosts through host permissions.
@@ -88,7 +91,7 @@ async function refreshSnapshots() {
       // A queued refresh will read the new tab after a switch.
       if (revision !== tabRevision) continue;
       // Only ChatGPT tabs can start recording, while history remains available everywhere.
-      const supported = tab.url?.startsWith('https://chatgpt.com/') === true;
+      const supported = isChatGPT(tab.url);
       recording = supported ? { tabId: tab.id, enabled: snapshot.capturing } : undefined;
       hasHistory = snapshot.history.length > 0;
       hasSnapshot = true;
@@ -97,10 +100,11 @@ async function refreshSnapshots() {
         ? (snapshot.capturing ? 'Recording · ChatGPT' : 'Recording off · ChatGPT')
         : 'Open ChatGPT to record requests.';
       renderRequests({ requests, details, empty, active: supported ? snapshot.active : [], history: snapshot.history });
+      if (errorSource === 'refresh') error.hidden = true;
+    } catch (cause) {
+      // Preserve the last known state and let queued invalidations retry the read.
+      if (revision === tabRevision) showError(cause, 'refresh');
     }
-  } catch (cause) {
-    recording = undefined;
-    showError(cause);
   }
 }
 
@@ -113,17 +117,32 @@ async function run(command: () => Promise<unknown>) {
     await command();
     await refresh();
   } catch (cause) {
-    showError(cause);
+    showError(cause, 'command');
   } finally {
     commandPending = false;
     updateControls();
   }
 }
 
+// Match Chrome's content-script origin even when the URL includes userinfo.
+function isChatGPT(url: string | undefined): boolean {
+  if (!url) return false;
+  // Read both fields because a blob URL can inherit ChatGPT's origin.
+  const { protocol, origin } = new URL(url);
+  return protocol === 'https:' && origin === 'https://chatgpt.com';
+}
+
 record.addEventListener('click', () => {
-  // Preserve the selected tab and toggle intent for the duration of the command.
+  // Preserve the displayed intent while checking that the tab is still eligible.
   const target = recording;
-  if (target) void run(() => send({ type: 'SET_CAPTURING', tabId: target.tabId, enabled: !target.enabled }));
+  if (!target) return;
+  void run(async () => {
+    // Chrome can commit a new document before delivering its navigation event.
+    const tab = await chrome.tabs.get(target.tabId);
+    if (recording?.tabId === target.tabId && recording.enabled === target.enabled && tab.active && isChatGPT(tab.url)) {
+      await send({ type: 'SET_CAPTURING', tabId: target.tabId, enabled: !target.enabled });
+    }
+  });
 });
 exportButton.addEventListener('click', () => void run(downloadHistory));
 clear.addEventListener('click', () => {
@@ -137,6 +156,7 @@ async function refreshWindow(windowId: number) {
   if ((await panelWindow).id !== windowId) return;
   tabRevision += 1;
   recording = undefined;
+  status.textContent = 'Loading recording state…';
   updateControls();
   await refresh();
 }
@@ -144,6 +164,15 @@ async function refreshWindow(windowId: number) {
 chrome.tabs.onActivated.addListener(({ windowId }) => void refreshWindow(windowId));
 chrome.tabs.onUpdated.addListener((_tabId, change, tab) => {
   if (tab.active && (change.url || change.status === 'complete')) void refreshWindow(tab.windowId);
+});
+// Refresh when a navigation hides the new URL from the tabs API.
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
+  if (frameId !== 0) return;
+  void chrome.tabs.get(tabId).then((tab) => {
+    if (tab.active) return refreshWindow(tab.windowId);
+  }, () => {
+    // A closed tab is handled by the activation event for its replacement.
+  });
 });
 // Use storage changes as invalidation signals and read actual data through the worker.
 chrome.storage.onChanged.addListener((changes, area) => {

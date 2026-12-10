@@ -84,33 +84,57 @@ function renderDetails(details: HTMLElement, request: RequestRecord) {
   details.replaceChildren(title, summary, grid, renderTimeline(metrics));
 }
 
+// Keep the user's explicit selection when the active tab temporarily hides it.
+let preferredRequest = '';
+
 // Keep the same selection as a request moves from active requests to history.
 export function renderRequests({ requests, details, empty, active, history }: RequestView) {
   // Remember the selection before replacing the snapshot's options.
   const selected = requests.value;
+  // Reuse existing groups and options so Chromium keeps the list scrolled in place.
+  const groups = new Map(Array.from(requests.querySelectorAll('optgroup'), (group) => [group.label, group]));
+  // Match options across groups so finalizing a request keeps its identity.
+  const options = new Map(Array.from(requests.options, (option) => [option.value, option]));
   // Resolve the selected option back to the record that owns its measurements.
   const records = new Map<string, RequestRecord>();
-  requests.replaceChildren();
+  // Track the next group position without moving groups that are already in order.
+  let nextGroup = requests.firstElementChild;
 
   // Append each group in worker order, putting the newest active request first.
   for (const [label, entries] of [['Current tab · Active', [...active].reverse()], ['History', history]] as const) {
     if (!entries.length) continue;
     // Keep global history distinguishable from the active tab's requests.
-    const group = document.createElement('optgroup');
+    const group = groups.get(label) ?? document.createElement('optgroup');
     group.label = label;
+    if (group !== nextGroup) requests.insertBefore(group, nextGroup);
+    nextGroup = group.nextElementSibling;
+    groups.delete(label);
+
+    // Avoid reinserting options that still occupy their previous position.
+    let nextOption = group.firstElementChild;
     for (const entry of entries) {
       // Use the full worker identity because display IDs can repeat.
       const key = requestKey(entry);
       // Give users enough context to choose an individual request.
       const { snapshot } = entry;
-      group.append(new Option(`${snapshot.id} · ${snapshot.phase} · ${milliseconds(snapshot.metrics.elapsedMs)} · Tab ${entry.tabId}`, key));
+      // Distinguish requests whose page-local IDs repeat after navigation.
+      const label = `${snapshot.id} · ${snapshot.phase} · ${milliseconds(snapshot.metrics.elapsedMs)} · Tab ${entry.tabId} / Doc ${entry.documentId.slice(-8)}`;
+      // Reuse the native option and update its text only when it changed.
+      const option = options.get(key) ?? new Option(label, key);
+      if (option.text !== label) option.text = label;
+      if (option !== nextOption) group.insertBefore(option, nextOption);
+      nextOption = option.nextElementSibling;
+      options.delete(key);
       records.set(key, entry);
     }
-    requests.append(group);
   }
+  for (const option of options.values()) option.remove();
+  for (const group of groups.values()) group.remove();
 
-  // Default to the latest request after a clear or a tab change removes the selection.
-  requests.value = records.has(selected) ? selected : (requests.options[0]?.value ?? '');
+  // Restore the preferred request only when the selection actually changes.
+  const selection = records.has(preferredRequest) ? preferredRequest
+    : records.has(selected) ? selected : (requests.options[0]?.value ?? '');
+  if (requests.value !== selection) requests.value = selection;
   requests.disabled = records.size === 0;
   empty.hidden = records.size > 0;
 
@@ -122,6 +146,9 @@ export function renderRequests({ requests, details, empty, active, history }: Re
     if (request) renderDetails(details, request);
     else details.replaceChildren();
   }
-  requests.onchange = showSelection;
+  requests.onchange = () => {
+    preferredRequest = requests.value;
+    showSelection();
+  };
   showSelection();
 }
