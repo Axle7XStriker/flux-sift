@@ -2,7 +2,7 @@
 
 When a ChatGPT response feels slow or stops early, the chat alone gives you little detail about where the wait happened or how the stream ended. FluxSift records when response headers arrive, when the page reads the first data, and whether the stream reaches its completion marker.
 
-FluxSift runs in Chrome's side panel. Select a request to inspect its timing, HTTP status, stream counters, and outcome. Recordings stay in Chrome storage unless you export them.
+FluxSift is a Chrome extension for developers and anyone curious about how ChatGPT streams responses. Its side panel shows request timing, HTTP status, stream counters, and outcomes. It stores request metadata locally and lets you export it as JSON.
 
 ![FluxSift side panel showing request history, a completed SSE request, and its timing breakdown](docs/side-panel.png)
 
@@ -12,9 +12,9 @@ The screenshot shows the extension running against a local test fixture.
 
 ## Install from source
 
-You need Git, Node.js 22 with npm, and Chrome 114 or later. The Node version is pinned in [`.nvmrc`](.nvmrc). Use a Chrome profile that can load unpacked extensions. To record a real conversation, sign in at [ChatGPT](https://chatgpt.com/).
+You need Git, Node.js 22 with npm, and Chrome 114 or later. See [`.nvmrc`](.nvmrc) for the Node version. Use a Chrome profile that can load unpacked extensions.
 
-1. Clone the repository and build the extension. If you use nvm, run `nvm install` and `nvm use` in the repository before running npm.
+1. Clone the repository and build the extension.
 
    ```sh
    git clone https://github.com/Axle7XStriker/flux-sift.git
@@ -23,11 +23,11 @@ You need Git, Node.js 22 with npm, and Chrome 114 or later. The Node version is 
    npm run build
    ```
 
-   The build writes `dist/manifest.json` and the extension bundles. Setup requires no API key, environment file, or backend service.
+   The build writes the unpacked extension to `dist`. Setup requires no API key or backend.
 
 2. Open `chrome://extensions` and enable **Developer mode**.
 3. Click **Load unpacked** and select the repository's `dist` directory.
-4. Find **FluxSift** in Chrome's **Extensions** menu. Pin it if you want access from the toolbar.
+4. Find **FluxSift** in Chrome's **Extensions** menu.
 5. Reload any ChatGPT tab that was already open so Chrome can inject the capture scripts.
 
 See [Chrome's unpacked extension guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked).
@@ -102,34 +102,16 @@ flowchart LR
 
 ### Design decisions
 
-| Decision | Consequence |
-| --- | --- |
-| Observe the reads ChatGPT already makes. | FluxSift can measure when the page receives data without consuming a second stream. Measurements depend on the page's fetch and body APIs. |
-| Split capture and extension access across browser worlds. | The page-world script can observe native calls. The isolated bridge and worker validate the metadata that enters extension storage. |
-| Use a provider adapter for route and completion rules. | The capture path can use ChatGPT's completion signal. Provider changes to routes or framing can reduce coverage. |
-| Store request metadata locally after per-tab opt-in. | The panel can show recent history without a backend. The history has a fixed bound and content is excluded from exports. |
-
-### Request lifecycle and storage
-
-1. The capture hook emits a cumulative snapshot when a matching fetch starts. Each request has a document-local ID and an increasing snapshot sequence number.
-2. The worker admits a start only while recording is enabled for the sender's tab. It identifies each request by tab, document, recording generation, and request ID. Later snapshots must match an admitted request and have a newer sequence number.
-3. Pending, headers, streaming, and partial snapshots remain in `chrome.storage.session`. Navigation drops active entries from the previous document. Closing a tab removes its recording state. Closing the browser resets session state, while worker restarts preserve it.
-4. The worker writes a final snapshot to `chrome.storage.local` before removing the active entry. It deduplicates repeated final snapshots and retains the latest 200 finalized records across all tabs.
-
-A `text/event-stream` response can be observed through supported reader, iterator, and `TextDecoderStream` paths. The ChatGPT adapter uses the exact SSE data value `[DONE]` to confirm completion. EOF without that marker is `unconfirmed-eof`. A cancellation or abort after the marker can still count as complete. HTTP errors, fetch failures, read failures, and unsupported consumption have distinct outcomes.
-
-### Permissions and privacy
-
-- The `https://chatgpt.com/*` host permission scopes injection and lets the panel identify supported tabs.
-- `sidePanel` opens the extension UI. `storage` holds recording state and history. `webNavigation` tracks document changes so the worker can discard stale active entries.
-- The bridge and worker retain an allowlist of route labels, request identifiers, lifecycle fields, and numeric metrics. Request URLs, prompts, response text, headers, and credentials are excluded from storage and export. The capture script handles response chunks transiently to count SSE frames and detect the terminal marker.
-- FluxSift sends no telemetry. Exported JSON contains finalized records and their tab, document, and recording identifiers.
+- **Observe the page's own reads.** The capture hook measures data as ChatGPT consumes it without opening a second stream. The site's choice of stream APIs determines which counters are available.
+- **Validate at browser context boundaries.** The page-world hook observes fetch and stream calls. The isolated bridge and service worker validate the snapshot before it enters extension storage.
+- **Keep provider rules in an adapter.** ChatGPT's routes and `[DONE]` marker live outside the generic stream hooks. A stream that reaches EOF without the marker is reported as `unconfirmed-eof`.
+- **Keep recording and history local.** The worker keeps active requests per opted-in tab in session storage and retains the latest 200 finalized records across tabs in local storage. Prompts, response text, headers, and credentials are excluded from history and export.
 
 ### Capture limitations
 
-Capture covers matching top-level page fetches. Other providers, requests initiated inside web workers, and other transports are outside its scope. Non-SSE responses can yield status and timing, while stream metrics depend on how the page consumes the body. Operations such as cloning, teeing, piping through an unsupported transform, and whole-body helpers can end observation early.
+FluxSift covers the supported ChatGPT page fetches listed above. Other providers, web-worker requests, and other transports fall outside that scope. Non-SSE responses can still yield status and timing. Cloning, teeing, unsupported transforms, and whole-body helpers can end stream observation early.
 
-FluxSift returns the original fetch and stream promises. It attaches rejection handlers to observe failures, so a rejection that page code leaves unhandled may be absent from the browser's `unhandledrejection` event. Page code that awaits the promise still receives the original rejection.
+FluxSift returns the original fetch and stream promises. Its rejection observers can suppress the page's `unhandledrejection` notification for a captured promise. Code that awaits the promise still receives the original rejection.
 
 ## Troubleshooting
 
@@ -142,7 +124,3 @@ FluxSift returns the original fetch and stream promises. It attaches rejection h
 | The browser suite cannot launch Chromium | Install Playwright's Chromium and any required system dependencies. If using `CHROME_EXECUTABLE_PATH`, check that the executable supports loading unpacked extensions through launch flags. |
 
 For worker errors, open the **service worker** inspector on the extension card. Use the ChatGPT tab's DevTools for capture and bridge errors, and inspect the side panel for UI errors.
-
-## License
-
-[MIT](LICENSE)
