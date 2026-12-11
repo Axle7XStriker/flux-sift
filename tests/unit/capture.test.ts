@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initializeCapture } from '../../src/capture';
 import { chatgptAdapter } from '../../src/providers/chatgpt';
+import type { CaptureSnapshot } from '../../src/shared/schema';
 
 const streamMethods = Object.getOwnPropertyDescriptors(ReadableStream.prototype);
 const responseMethods = Object.getOwnPropertyDescriptors(Response.prototype);
@@ -21,14 +22,14 @@ function sseResponse(parts: (string | Uint8Array)[]): Response {
 
 describe('capture', () => {
   let page: EventTarget & Pick<Window, 'fetch'>;
-  let metrics: unknown[];
+  let metrics: CaptureSnapshot[];
 
   beforeEach(() => {
     page = Object.assign(new EventTarget(), { fetch });
     metrics = [];
     page.addEventListener('flux-sift:capture:v1', (event) => {
       if (event instanceof CustomEvent) {
-        const snapshot: unknown = JSON.parse(event.detail);
+        const snapshot: CaptureSnapshot = JSON.parse(event.detail);
         metrics.push(snapshot);
       }
     });
@@ -93,6 +94,46 @@ describe('capture', () => {
     expect(result).toBe(native);
     expect(await (await result).text()).toBe('untouched');
     expect(metrics).toEqual([]);
+  });
+
+  it('preserves bytes and correlates 60 interleaved streams with fragmented SSE', async () => {
+    const encoder = new TextEncoder();
+    const fixtures = Array.from({ length: 60 }, (_, index) => {
+      const events = index + 1;
+      const text = '\uFEFF: keepalive\r\n\r\n' +
+        `data: stream ${index} €\rdata: second line\r\r` +
+        'data\n\n'.repeat(events - 1) +
+        (index % 2 === 0 ? 'data:[DONE]\r\n\r\n' : 'data: [DONE]\n');
+      return { bytes: encoder.encode(text), index, events };
+    });
+    const responses = fixtures.map(({ bytes }) =>
+      sseResponse(Array.from(bytes, (byte) => Uint8Array.of(byte))),
+    );
+    page.fetch = async (input) => responses[Number(new URL(String(input), 'https://chatgpt.com').searchParams.get('id'))]!;
+    initializeCapture(chatgptAdapter);
+
+    await Promise.all(fixtures.map(async ({ bytes, index }) => {
+      const response = await page.fetch(`${conversation}?id=${index}`, { method: 'POST' });
+      const reader = response.body!.getReader();
+      const received: number[] = [];
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        received.push(...chunk.value);
+      }
+      expect(Uint8Array.from(received)).toEqual(bytes);
+    }));
+
+    const finals = metrics.filter(({ phase }) => phase === 'complete' || phase === 'unconfirmed-eof');
+    expect(finals).toHaveLength(fixtures.length);
+    expect(new Set(finals.map(({ id }) => id)).size).toBe(fixtures.length);
+    for (const { bytes, index, events } of fixtures) {
+      const complete = index % 2 === 0;
+      expect(finals.find(({ id }) => id === `r${index + 1}`)).toMatchObject({
+        phase: complete ? 'complete' : 'unconfirmed-eof',
+        metrics: { bodyBytes: bytes.length, chunks: bytes.length, sseEvents: events + Number(complete) },
+      });
+    }
   });
 
   it('preserves the native promise and handles a split BOM, CRLF, and terminal marker', async () => {
@@ -319,6 +360,66 @@ describe('capture', () => {
     expect(metrics.at(-1)).toMatchObject({ phase: 'cancelled' });
   });
 
+  it('reports a body failure between reads', async () => {
+    const failure = new Error('body failed while the app was processing a chunk');
+    const payload = new TextEncoder().encode('data: hello\n\n');
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+        controller.enqueue(payload);
+      },
+    });
+    page.fetch = async () =>
+      new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    initializeCapture(chatgptAdapter);
+    const reader = (await page.fetch(conversation, { method: 'POST' })).body?.getReader();
+    if (!reader) throw new Error('Expected a response stream');
+
+    await expect(reader.read()).resolves.toEqual({ done: false, value: payload });
+    source.error(failure);
+    await expect(reader.closed).rejects.toBe(failure);
+    expect(metrics.at(-1)).toMatchObject({ phase: 'read-error', metrics: { sseEvents: 1 } });
+  });
+
+  it('preserves a failed cancellation when a duplicate settles first', async () => {
+    const failure = new Error('source cancel failed');
+    let rejectCancellation!: (reason: Error) => void;
+    const cancellation = new Promise<void>((_, reject) => {
+      rejectCancellation = reject;
+    });
+    const stream = new ReadableStream({
+      cancel: () => cancellation,
+    });
+    page.fetch = async () =>
+      new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    initializeCapture(chatgptAdapter);
+    const reader = (await page.fetch(conversation, { method: 'POST' })).body?.getReader();
+    if (!reader) throw new Error('Expected a response stream');
+
+    const first = reader.cancel();
+    await expect(reader.cancel()).resolves.toBeUndefined();
+    rejectCancellation(failure);
+    await expect(first).rejects.toBe(failure);
+    expect(metrics.at(-1)).toMatchObject({ phase: 'read-error' });
+  });
+
+  it('reports EOF after truncated terminal marker and preserves consumed bytes', async () => {
+    const parts = ['data: hello\r', '\n\r\ndata:[DO', 'NE]\n'];
+    page.fetch = async () => sseResponse(parts);
+    initializeCapture(chatgptAdapter);
+    const response = await page.fetch(conversation, { method: 'POST' });
+    if (!response.body) throw new Error('Expected a response stream');
+
+    const chunks: number[] = [];
+    for await (const chunk of response.body) chunks.push(...chunk);
+    expect(new Uint8Array(chunks)).toEqual(new TextEncoder().encode(parts.join('')));
+    expect(metrics.at(-1)).toMatchObject({
+      phase: 'unconfirmed-eof',
+      metrics: { bodyBytes: chunks.length, chunks: 3, sseEvents: 1 },
+    });
+  });
+
   it('keeps capturing when a pending reader releases its lock', async () => {
     const pair = new TransformStream<Uint8Array>();
     page.fetch = async () =>
@@ -398,5 +499,76 @@ describe('capture', () => {
     expect(metrics.at(-1)).toMatchObject({ phase: 'http-error', metrics: { status: 500 } });
     expect(await (await send()).text()).toBe('ordinary body');
     expect(metrics.at(-1)).toMatchObject({ phase: 'unsupported-body', protocol: 'other' });
+  });
+
+  it('does not mistake a released iterator for the end of the response', async () => {
+    const firstFrame = 'data: hello\n\n';
+    const terminalFrame = 'data: [DONE]\n\n';
+    page.fetch = async () => sseResponse([firstFrame, terminalFrame]);
+    initializeCapture(chatgptAdapter);
+
+    const body = (await page.fetch(conversation, { method: 'POST' })).body;
+    if (!body) throw new Error('Expected a response stream');
+
+    const iterator = body.values({ preventCancel: true });
+    const first = await iterator.next();
+    await iterator.return?.();
+    await expect(iterator.next()).resolves.toMatchObject({ done: true });
+
+    const reader = body.getReader();
+    const terminal = await reader.read();
+    const decoder = new TextDecoder();
+    expect(decoder.decode(first.value)).toBe(firstFrame);
+    expect(decoder.decode(terminal.value)).toBe(terminalFrame);
+    await expect(reader.read()).resolves.toMatchObject({ done: true });
+    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 2 } });
+  });
+
+  it('preserves a valid decoder pipe when the encoding property is shadowed', async () => {
+    const payload = 'data: [DONE]\n\n';
+    function pipe(body: ReadableStream<Uint8Array>) {
+      const decoder = new TextDecoderStream();
+      Object.defineProperty(decoder, 'encoding', {
+        get() { throw new Error('The native pipe does not need the encoding property'); },
+      });
+      return body.pipeThrough(decoder);
+    }
+
+    const nativeBody = sseResponse([payload]).body;
+    if (!nativeBody) throw new Error('Expected a response stream');
+    const nativeReader = pipe(nativeBody).getReader();
+    await expect(nativeReader.read()).resolves.toEqual({ value: payload, done: false });
+    await expect(nativeReader.read()).resolves.toMatchObject({ done: true });
+
+    page.fetch = async () => sseResponse([payload]);
+    initializeCapture(chatgptAdapter);
+    const body = (await page.fetch(conversation, { method: 'POST' })).body;
+    if (!body) throw new Error('Expected a response stream');
+
+    const reader = pipe(body).getReader();
+    await expect(reader.read()).resolves.toEqual({ value: payload, done: false });
+    await expect(reader.read()).resolves.toMatchObject({ done: true });
+  });
+
+  it.each(['raw', 'decoded'] as const)('strips only one leading BOM on the %s path', async (path) => {
+    const payload = '\uFEFF\uFEFFdata: ignore this field\r\n\r\ndata:[DONE]\r\n\r\n';
+    const bytes = new TextEncoder().encode(payload);
+    page.fetch = async () => sseResponse(Array.from(bytes, (byte) => Uint8Array.of(byte)));
+    initializeCapture(chatgptAdapter);
+
+    const body = (await page.fetch(conversation, { method: 'POST' })).body;
+    if (!body) throw new Error('Expected a response stream');
+
+    let result = '';
+    if (path === 'decoded') {
+      for await (const chunk of body.pipeThrough(new TextDecoderStream())) result += chunk;
+    } else {
+      const decoder = new TextDecoder();
+      for await (const chunk of body) result += decoder.decode(chunk, { stream: true });
+      result += decoder.decode();
+    }
+
+    expect(result).toBe(payload.slice(1));
+    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 1 } });
   });
 });

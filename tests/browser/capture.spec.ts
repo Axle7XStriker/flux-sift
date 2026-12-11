@@ -292,6 +292,20 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
     await expect(active).toHaveCount(0);
     await page.bringToFront();
     await expect(controls.getByRole('heading', { name: 'r5 · headers' })).toBeVisible();
+    const devtools = await context.newCDPSession(controls);
+    try {
+      await devtools.send('ServiceWorker.enable');
+      await devtools.send('ServiceWorker.stopAllWorkers');
+      await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
+        ...exported, capturing: true, active: [{ snapshot: { id: 'r5', phase: 'headers' } }],
+      });
+      await expect.poll(async () => {
+        const currentWorker = context.serviceWorkers().find((entry) => entry.url() === worker.url());
+        return currentWorker?.evaluate(() => !Reflect.has(globalThis, 'testCaptureSnapshots'));
+      }).toBe(true);
+    } finally {
+      await devtools.detach();
+    }
     await page.reload();
     await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
       ...exported, capturing: true, active: [],
@@ -312,6 +326,16 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
     await page.goto('https://example.com/', { waitUntil: 'domcontentloaded' });
     await expect(controls.getByRole('status')).toHaveText('Open ChatGPT to record requests.');
     await expect(controls.getByRole('button', { name: 'Start recording' })).toBeDisabled();
+    await page.goto('https://chatgpt.com/');
+    expect(await send({ type: 'SET_CAPTURING', tabId, enabled: true })).toEqual({ ok: true });
+    await page.evaluate(async () => { await fetch('/backend-api/f/conversation', { method: 'POST' }); });
+    await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
+      capturing: true, active: [{ snapshot: { phase: 'headers' } }],
+    });
+    await page.close();
+    await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
+      ok: true, capturing: false, active: [], history: [],
+    });
   } finally {
     await context.close();
   }
