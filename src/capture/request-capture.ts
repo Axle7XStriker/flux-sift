@@ -67,7 +67,8 @@ export class RequestCapture {
   }
 
   // Once the decoder owns the byte stream, only downstream text units are observable.
-  setDecoded(): void {
+  setDecoded(decoderKeepsBom: boolean): void {
+    if (!decoderKeepsBom) this.framer.skipBomCheck();
     this.mode = 'decoded';
     this.metrics.bodyBytes = null;
     this.metrics.decodedUnits = 0;

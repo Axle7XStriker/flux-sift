@@ -33,6 +33,7 @@ export function installStreamReadHooks(
 
   // Keep native cancellation results and record their outcome.
   function observeCancellation(state: RequestCapture, promise: Promise<void>): Promise<void> {
+    if (state.cancellationPending || state.finalized) return promise;
     state.cancellationPending = true;
     return observePromise(
       promise,
@@ -70,10 +71,10 @@ export function installStreamReadHooks(
     const releaseLock = reader.releaseLock;
     // A released lock can reject outstanding reads even when the response remains readable.
     let released = false;
-    // A BYOB read can reject its arguments while the stream stays healthy.
-    // A stream failure rejects reader.closed before its pending reads reject.
-    let streamFailed = false;
-    reader.closed.catch(() => { streamFailed = true; });
+    // Observe source errors even if the application never issues another read.
+    observePromise(reader.closed, () => {}, () => {
+      if (!released) state.finish({ kind: 'read-error' });
+    });
 
     // Mark only the reader whose lock was successfully released.
     reader.releaseLock = function (this: ReadableStreamReader<unknown>) {
@@ -88,9 +89,7 @@ export function installStreamReadHooks(
       return observePromise(
         promise,
         (result) => observeRead(state, result),
-        () => {
-          if (!released && streamFailed) state.finish({ kind: 'read-error' });
-        },
+        () => {}, // Argument errors can reject native reads without failing the body.
       );
     };
     // Observe cancellation through this reader.
@@ -134,10 +133,13 @@ export function installStreamReadHooks(
       const next = it.next;
       // Some iterators expose an explicit early-return operation.
       const stop = it.return;
+      let returning = false;
       // Observe one application-driven iterator step.
       it.next = function (...nextArgs) {
+        const promise = next.apply(this, nextArgs);
+        if (this !== it || returning) return promise;
         return observePromise(
-          next.apply(this, nextArgs),
+          promise,
           (result) => observeRead(state, result),
           () => state.finish({ kind: 'read-error' }),
         );
@@ -145,8 +147,11 @@ export function installStreamReadHooks(
       if (stop) {
         // Track early exit and preserve preventCancel behavior.
         it.return = function (...returnArgs) {
+          const promise = stop.apply(this, returnArgs);
+          if (this !== it || returning) return promise;
+          returning = true;
           return observePromise(
-            stop.apply(this, returnArgs),
+            promise,
             () => {
               if (!preventCancel) state.finish({ kind: 'cancelled' });
               else if (!state.finalized) state.publish('partial', 'iterator-released');

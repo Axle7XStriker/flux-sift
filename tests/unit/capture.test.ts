@@ -550,7 +550,7 @@ describe('capture', () => {
     await expect(reader.read()).resolves.toMatchObject({ done: true });
   });
 
-  it.each(['raw', 'decoded'] as const)('strips only one leading BOM on the %s path', async (path) => {
+  it.each(['raw', 'decoded', 'decoded with ignoreBOM'] as const)('strips only one leading BOM on the %s path', async (path) => {
     const payload = '\uFEFF\uFEFFdata: ignore this field\r\n\r\ndata:[DONE]\r\n\r\n';
     const bytes = new TextEncoder().encode(payload);
     page.fetch = async () => sseResponse(Array.from(bytes, (byte) => Uint8Array.of(byte)));
@@ -560,15 +560,16 @@ describe('capture', () => {
     if (!body) throw new Error('Expected a response stream');
 
     let result = '';
-    if (path === 'decoded') {
-      for await (const chunk of body.pipeThrough(new TextDecoderStream())) result += chunk;
+    const ignoreBOM = path === 'decoded with ignoreBOM';
+    if (path !== 'raw') {
+      for await (const chunk of body.pipeThrough(new TextDecoderStream('utf-8', { ignoreBOM }))) result += chunk;
     } else {
       const decoder = new TextDecoder();
       for await (const chunk of body) result += decoder.decode(chunk, { stream: true });
       result += decoder.decode();
     }
 
-    expect(result).toBe(payload.slice(1));
+    expect(result).toBe(ignoreBOM ? payload : payload.slice(1));
     expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 1 } });
   });
 });

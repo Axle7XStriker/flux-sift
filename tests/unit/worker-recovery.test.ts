@@ -102,12 +102,35 @@ test('recovers a completed request when its pending snapshot write fails during 
 
   session.set.mockRejectedValueOnce(new Error('Interrupted pending write'));
   publish('r1', 'pending', 1);
-  expect(await delivered[0]).toEqual({ ok: false, error: 'Storage operation failed' });
+  expect(await delivered[0]).toMatchObject({ ok: false, error: 'Storage operation failed' });
   await restart();
+  publish('r2', 'pending', 1);
   publish('r1', 'complete', 2);
-  await delivered.at(-1);
+  publish('r2', 'complete', 2);
 
   await expect.poll(() => send({ type: 'EXPORT_HISTORY' })).toMatchObject({
-    ok: true, history: [{ tabId: 1, snapshot: { id: 'r1', phase: 'complete' } }],
+    ok: true, history: [
+      { tabId: 1, snapshot: { id: 'r2', phase: 'complete' } },
+      { tabId: 1, snapshot: { id: 'r1', phase: 'complete' } },
+    ],
+  });
+});
+
+test('does not admit a failed start into a new recording', async () => {
+  const { send, session, content, restart } = await createWorkerFixture();
+  const start = { type: 'CAPTURE_SNAPSHOT', payload: snapshot('r1', 'pending', 1) };
+  const enable = () => send({ type: 'SET_CAPTURING', tabId: 1, enabled: true });
+  await enable();
+  session.set.mockRejectedValueOnce(new Error('Interrupted pending write'));
+  const failure = await send(start, content(1));
+  if (failure.ok || !failure.retryGeneration) throw new Error('Missing admission retry generation');
+  await send({ type: 'CLEAR_HISTORY' });
+  await restart();
+  await enable();
+
+  await send({ ...start, retryGeneration: failure.retryGeneration }, content(1));
+  await send({ ...start, payload: snapshot('r1', 'complete', 2) }, content(1));
+  expect(await send({ type: 'GET_SNAPSHOT', tabId: 1 })).toEqual({
+    ok: true, capturing: true, active: [], history: [],
   });
 });

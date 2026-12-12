@@ -94,6 +94,7 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
       // Require the sender’s tab to have opted in before retaining metadata.
       const recording = recordings[tab.id];
       if (!recording?.generation || (recording.documentId && recording.documentId !== documentId)) return ok;
+      if (message.retryGeneration !== undefined && message.retryGeneration !== recording.generation) return ok;
 
       // Use the sanitized snapshot produced by runtime validation.
       const { payload: snapshot } = message;
@@ -135,7 +136,13 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
         }
       }
 
-      await chrome.storage.session.set({ recordings });
+      try {
+        await chrome.storage.session.set({ recordings });
+      } catch (error) {
+        if (snapshot.phase !== 'pending') throw error;
+        // An admission retry must not carry the request into a later recording.
+        return { ok: false, error: 'Storage operation failed', retryGeneration: recording.generation };
+      }
       return ok;
     }
 
@@ -198,7 +205,12 @@ function parseMessage(value: unknown): Message | undefined {
     case 'CAPTURE_SNAPSHOT': {
       // Accept only allowlisted capture fields, even when a caller bypasses the bridge.
       const payload = parseCaptureSnapshot(value.payload);
-      if (payload) return { type: value.type, payload };
+      if (!payload) return;
+      const { retryGeneration } = value;
+      if (retryGeneration === undefined) return { type: value.type, payload };
+      if (payload.phase === 'pending' && typeof retryGeneration === 'string' && retryGeneration) {
+        return { type: value.type, payload, retryGeneration };
+      }
       return;
     }
     case 'SET_CAPTURING':

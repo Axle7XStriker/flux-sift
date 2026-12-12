@@ -11,6 +11,9 @@ export function installStreamHooks(
 
   // Transform and branching methods live on the prototype shared by all application streams.
   const readableStreamProto = ReadableStream.prototype;
+  const decoderPrototype = typeof TextDecoderStream === 'undefined' ? undefined : TextDecoderStream.prototype;
+  const decoderEncoding = decoderPrototype && Object.getOwnPropertyDescriptor(decoderPrototype, 'encoding')?.get;
+  const decoderIgnoreBom = decoderPrototype && Object.getOwnPropertyDescriptor(decoderPrototype, 'ignoreBOM')?.get;
   // Delegate to the previous methods once per call so all native results and failures propagate.
   const original = {
     pipeThrough: readableStreamProto.pipeThrough,
@@ -30,16 +33,21 @@ export function installStreamHooks(
     // Result stream created by the native transform.
     const out: ReadableStream<R> = Reflect.apply(original.pipeThrough, this, args);
     if (state && !state.finalized) {
-      if (
-        typeof TextDecoderStream !== 'undefined' &&
-        transform instanceof TextDecoderStream &&
-        transform.encoding === 'utf-8' &&
-        state.mode === 'unread'
-      ) {
-        captureByStream.delete(this);
-        captureByStream.set(out, state);
-        state.setDecoded();
-      } else state.finish({ kind: 'unsupported-consumption', reason: 'pipe-through' });
+      if (state.mode === 'unread' && decoderEncoding && decoderIgnoreBom) {
+        // The native getters brand-check the transform without invoking its own properties.
+        try {
+          if (decoderEncoding.call(transform) === 'utf-8') {
+            const decoderKeepsBom: boolean = decoderIgnoreBom.call(transform);
+            captureByStream.delete(this);
+            captureByStream.set(out, state);
+            state.setDecoded(decoderKeepsBom);
+            return out;
+          }
+        } catch {
+          // Other transforms do not have decoder state.
+        }
+      }
+      state.finish({ kind: 'unsupported-consumption', reason: 'pipe-through' });
     }
     return out;
   };
