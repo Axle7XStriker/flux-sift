@@ -6,7 +6,7 @@ afterEach(() => vi.unstubAllGlobals());
 function storageArea() {
   const values: Record<string, unknown> = {};
   return {
-    async get(key: string) { return { [key]: structuredClone(values[key]) }; },
+    get: vi.fn(async (key: string) => ({ [key]: structuredClone(values[key]) })),
     set: vi.fn(async (patch: typeof values) => { Object.assign(values, structuredClone(patch)); }),
     async remove(key: string) { delete values[key]; },
   };
@@ -28,12 +28,13 @@ async function createWorkerFixture() {
     return new Promise<WorkerResponse>((resolve) => listener(message, sender, resolve));
   };
   const delivered: Promise<WorkerResponse>[] = [];
+  const disconnect = vi.fn(() => false);
   vi.stubGlobal('chrome', {
     runtime: {
       id: 'test', getURL: () => extensionUrl, onMessage: { addListener: messageListeners },
       onInstalled: { addListener: vi.fn() },
       sendMessage(message: unknown) {
-        const delivery = send(message, content(1));
+        const delivery = disconnect() ? Promise.reject(new Error('Worker port closed')) : send(message, content(1));
         delivered.push(delivery);
         return delivery;
       },
@@ -48,7 +49,7 @@ async function createWorkerFixture() {
   }
   await restart();
   return {
-    send, content, session, delivered, restart,
+    send, content, session, delivered, restart, disconnect,
     closeTab(tabId: number) {
       const listener = tabRemovedListeners.mock.lastCall?.[0];
       if (!listener) throw new Error('Missing tab removal listener');
@@ -90,8 +91,8 @@ test('a tab closure discards its pending requests and preserves completed histor
   });
 });
 
-test('recovers a completed request when its pending snapshot write fails during a worker restart', async () => {
-  const { send, session, delivered, restart } = await createWorkerFixture();
+test.each(['write', 'read', 'port'] as const)('recovers pending admission after a %s failure and worker restart', async (failure) => {
+  const { send, session, delivered, restart, disconnect } = await createWorkerFixture();
   const page = new EventTarget();
   vi.stubGlobal('window', page);
   await import('../../src/bridge/index');
@@ -100,9 +101,12 @@ test('recovers a completed request when its pending snapshot write fails during 
   const publish = (...args: Parameters<typeof snapshot>) =>
     page.dispatchEvent(new CustomEvent(CAPTURE_EVENT, { detail: JSON.stringify(snapshot(...args)) }));
 
-  session.set.mockRejectedValueOnce(new Error('Interrupted pending write'));
+  if (failure === 'write') session.set.mockRejectedValueOnce(new Error('Interrupted pending write'));
+  if (failure === 'read') session.get.mockRejectedValueOnce(new Error('Interrupted recording read'));
+  if (failure === 'port') disconnect.mockReturnValueOnce(true);
   publish('r1', 'pending', 1);
-  expect(await delivered[0]).toMatchObject({ ok: false, error: 'Storage operation failed' });
+  if (failure === 'port') await expect(delivered[0]).rejects.toThrow('Worker port closed');
+  else expect(await delivered[0]).toEqual({ ok: false, error: 'Storage operation failed' });
   await restart();
   publish('r2', 'pending', 1);
   publish('r1', 'complete', 2);
@@ -116,21 +120,29 @@ test('recovers a completed request when its pending snapshot write fails during 
   });
 });
 
-test('does not admit a failed start into a new recording', async () => {
-  const { send, session, content, restart } = await createWorkerFixture();
-  const start = { type: 'CAPTURE_SNAPSHOT', payload: snapshot('r1', 'pending', 1) };
+test('does not admit delayed starts into a replacement recording', async () => {
+  const { send, session, delivered, restart } = await createWorkerFixture();
+  const page = new EventTarget();
+  vi.stubGlobal('window', page);
+  await import('../../src/bridge/index');
   const enable = () => send({ type: 'SET_CAPTURING', tabId: 1, enabled: true });
+  const publish = (...args: Parameters<typeof snapshot>) =>
+    page.dispatchEvent(new CustomEvent(CAPTURE_EVENT, { detail: JSON.stringify(snapshot(...args)) }));
   await enable();
+
   session.set.mockRejectedValueOnce(new Error('Interrupted pending write'));
-  const failure = await send(start, content(1));
-  if (failure.ok || !failure.retryGeneration) throw new Error('Missing admission retry generation');
+  publish('r1', 'pending', 1);
+  publish('r2', 'pending', 1);
+  expect(await delivered[0]).toEqual({ ok: false, error: 'Storage operation failed' });
   await send({ type: 'CLEAR_HISTORY' });
   await restart();
   await enable();
+  publish('r1', 'complete', 2);
+  publish('r2', 'complete', 2);
+  publish('r3', 'pending', 1);
+  publish('r3', 'complete', 2);
 
-  await send({ ...start, retryGeneration: failure.retryGeneration }, content(1));
-  await send({ ...start, payload: snapshot('r1', 'complete', 2) }, content(1));
-  expect(await send({ type: 'GET_SNAPSHOT', tabId: 1 })).toEqual({
-    ok: true, capturing: true, active: [], history: [],
+  await expect.poll(() => send({ type: 'EXPORT_HISTORY' })).toMatchObject({
+    ok: true, history: [{ tabId: 1, snapshot: { id: 'r3', phase: 'complete' } }],
   });
 });

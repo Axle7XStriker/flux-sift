@@ -15,7 +15,7 @@ export function installStreamReadHooks(
     cancel: readableStreamProto.cancel,
   };
   // Avoid counting a read twice if the application receives an already observed reader.
-  const wrappedReaders = new WeakSet<ReadableStreamReader<unknown>>();
+  const wrappedReaders = new WeakMap<ReadableStreamReader<unknown>, { released: boolean; releaseObserved: boolean }>();
   // The two iterator factories may return the same object.
   const wrappedIterators = new WeakSet<ReturnType<ReadableStream<unknown>['values']>>();
 
@@ -23,16 +23,17 @@ export function installStreamReadHooks(
   function observeRead(
     state: RequestCapture,
     result: ReadableStreamReadResult<unknown> | IteratorResult<unknown, unknown>,
+    iteratorRead = false,
   ): void {
     if (result.done) {
-      if (!state.cancellationPending) {
+      if (iteratorRead || !state.cancellationPending) {
         state.finish({ kind: state.terminalMarkerSeen ? 'complete' : 'unconfirmed-eof' });
       }
     } else state.recordChunk(result.value);
   }
 
   // Keep native cancellation results and record their outcome.
-  function observeCancellation(state: RequestCapture, promise: Promise<void>): Promise<void> {
+  function observeCancellation<T>(state: RequestCapture, promise: Promise<T>): Promise<T> {
     if (state.cancellationPending || state.finalized) return promise;
     state.cancellationPending = true;
     return observePromise(
@@ -40,6 +41,19 @@ export function installStreamReadHooks(
       () => state.finish({ kind: 'cancelled' }),
       () => state.finish({ kind: 'read-error' }),
     );
+  }
+
+  for (const prototype of [ReadableStreamDefaultReader.prototype, ReadableStreamBYOBReader.prototype]) {
+    const releaseLock = prototype.releaseLock;
+    prototype.releaseLock = function (this: ReadableStreamReader<unknown>) {
+      const lock = wrappedReaders.get(this);
+      if (lock) {
+        lock.released = true;
+        // An already rejected closed promise runs before this marker. Release rejects it after the marker.
+        queueMicrotask(() => { lock.releaseObserved = true; });
+      }
+      releaseLock.call(this);
+    };
   }
 
   // Preserve the native default and BYOB overloads.
@@ -60,32 +74,23 @@ export function installStreamReadHooks(
     // Ignore readers for streams outside provider capture.
     const state = captureByStream.get(this);
     if (!state || state.finalized || wrappedReaders.has(reader)) return reader;
-    wrappedReaders.add(reader);
+    const lock = { released: false, releaseObserved: false };
+    wrappedReaders.set(reader, lock);
     state.setMode('reader');
 
     // Call the original read so default and BYOB readers retain their native semantics.
     const read = reader.read;
     // Use the reader's own cancellation method so its promise and rejection propagate.
     const cancel = reader.cancel;
-    // Native release must succeed before we stop attributing reads to this lock.
-    const releaseLock = reader.releaseLock;
-    // A released lock can reject outstanding reads even when the response remains readable.
-    let released = false;
     // Observe source errors even if the application never issues another read.
     observePromise(reader.closed, () => {}, () => {
-      if (!released) state.finish({ kind: 'read-error' });
+      if (!lock.releaseObserved) state.finish({ kind: 'read-error' });
     });
-
-    // Mark only the reader whose lock was successfully released.
-    reader.releaseLock = function (this: ReadableStreamReader<unknown>) {
-      releaseLock.call(this);
-      if (this === reader) released = true;
-    };
     // Observe a read after the native reader settles.
     reader.read = function (this: ReadableStreamReader<unknown>, ...readArgs: unknown[]) {
       // Native read promise, including BYOB results.
       const promise: Promise<ReadableStreamReadResult<unknown>> = Reflect.apply(read, this, readArgs);
-      if (this !== reader || released) return promise;
+      if (this !== reader || lock.released) return promise;
       return observePromise(
         promise,
         (result) => observeRead(state, result),
@@ -96,7 +101,8 @@ export function installStreamReadHooks(
     reader.cancel = function (...cancelArgs) {
       // Tap the cancellation result only when this reader still owns the lock.
       const promise = cancel.apply(this, cancelArgs);
-      return this === reader && !released ? observeCancellation(state, promise) : promise;
+      return this === reader && !lock.released
+        ? observeCancellation(state, promise) : promise;
     };
     return reader;
   }
@@ -140,7 +146,7 @@ export function installStreamReadHooks(
         if (this !== it || returning) return promise;
         return observePromise(
           promise,
-          (result) => observeRead(state, result),
+          (result) => observeRead(state, result, true),
           () => state.finish({ kind: 'read-error' }),
         );
       };
@@ -150,11 +156,11 @@ export function installStreamReadHooks(
           const promise = stop.apply(this, returnArgs);
           if (this !== it || returning) return promise;
           returning = true;
+          if (!preventCancel) return observeCancellation(state, promise);
           return observePromise(
             promise,
             () => {
-              if (!preventCancel) state.finish({ kind: 'cancelled' });
-              else if (!state.finalized) state.publish('partial', 'iterator-released');
+              if (!state.finalized) state.publish('partial', 'iterator-released');
             },
             () => state.finish({ kind: 'read-error' }),
           );

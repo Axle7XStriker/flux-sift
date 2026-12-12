@@ -14,6 +14,8 @@ const chunks = frames.map((frame) => encoder.encode(frame));
 
 async function sample(enabled: boolean): Promise<number> {
   const streamMethods = Object.getOwnPropertyDescriptors(ReadableStream.prototype);
+  const readerMethods = [ReadableStreamDefaultReader.prototype, ReadableStreamBYOBReader.prototype]
+    .map((prototype) => [prototype, Object.getOwnPropertyDescriptors(prototype)] as const);
   const responseMethods = Object.getOwnPropertyDescriptors(Response.prototype);
   const snapshots: CaptureSnapshot[] = [];
   const page = Object.assign(new EventTarget(), {
@@ -65,6 +67,7 @@ async function sample(enabled: boolean): Promise<number> {
   } finally {
     Object.defineProperties(ReadableStream.prototype, streamMethods);
     Object.defineProperties(Response.prototype, responseMethods);
+    for (const [prototype, methods] of readerMethods) Object.defineProperties(prototype, methods);
     vi.unstubAllGlobals();
   }
 }

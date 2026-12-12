@@ -9,7 +9,7 @@ export const READY_EVENT = 'flux-sift:ready:v1';
 
 // Extension messages used by consumers of captured request metadata.
 export type Message =
-    | { type: "CAPTURE_SNAPSHOT"; payload: CaptureSnapshot; retryGeneration?: string }
+    | { type: "CAPTURE_SNAPSHOT"; payload: CaptureSnapshot; publishedAt?: number }
     | { type: "SET_CAPTURING"; tabId: number; enabled: boolean }
     | { type: "GET_SNAPSHOT"; tabId: number }
     | { type: "CLEAR_HISTORY" }
@@ -29,7 +29,7 @@ export interface RequestRecord {
 
 // Give extension clients explicit outcomes for commands, queries, and exports.
 export type WorkerResponse =
-    | { ok: false; error: string; retryGeneration?: string }
+    | { ok: false; error: string }
     | { ok: true }
     | { ok: true; capturing: boolean; active: RequestRecord[]; history: RequestRecord[] }
     | { ok: true; history: RequestRecord[] };

@@ -4,6 +4,8 @@ import { chatgptAdapter } from '../../src/providers/chatgpt';
 import type { CaptureSnapshot } from '../../src/shared/schema';
 
 const streamMethods = Object.getOwnPropertyDescriptors(ReadableStream.prototype);
+const readerMethods = [ReadableStreamDefaultReader.prototype, ReadableStreamBYOBReader.prototype]
+  .map((prototype) => [prototype, Object.getOwnPropertyDescriptors(prototype)] as const);
 const responseMethods = Object.getOwnPropertyDescriptors(Response.prototype);
 const conversation = '/backend-api/f/conversation';
 
@@ -40,6 +42,7 @@ describe('capture', () => {
   afterEach(() => {
     Object.defineProperties(ReadableStream.prototype, streamMethods);
     Object.defineProperties(Response.prototype, responseMethods);
+    for (const [prototype, methods] of readerMethods) Object.defineProperties(prototype, methods);
     vi.unstubAllGlobals();
   });
 
@@ -571,5 +574,56 @@ describe('capture', () => {
 
     expect(result).toBe(ignoreBOM ? payload : payload.slice(1));
     expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 1 } });
+  });
+
+  it('keeps capturing after release through the reader prototype', async () => {
+    page.fetch = async () => sseResponse(['data: [DONE]\n\n']);
+    initializeCapture(chatgptAdapter);
+    const body = (await page.fetch(conversation, { method: 'POST' })).body!;
+    const first = body.getReader();
+    const closed = first.closed;
+    ReadableStreamDefaultReader.prototype.releaseLock.call(first);
+    const reader = body.getReader();
+
+    await expect(closed).rejects.toBeInstanceOf(TypeError);
+    const chunk = await reader.read();
+    expect(new TextDecoder().decode(chunk.value)).toBe('data: [DONE]\n\n');
+    await expect(reader.read()).resolves.toMatchObject({ done: true });
+    expect(metrics.at(-1)).toMatchObject({ phase: 'complete' });
+  });
+
+  it('records a body error before the application releases its lock', async () => {
+    const failure = new TypeError('source error');
+    let source!: ReadableStreamDefaultController;
+    const stream = new ReadableStream({ start(controller) { source = controller; } });
+    page.fetch = async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    initializeCapture(chatgptAdapter);
+    const reader = (await page.fetch(conversation, { method: 'POST' })).body!.getReader();
+    const closed = reader.closed;
+    source.error(failure);
+    reader.releaseLock();
+
+    await expect(closed).rejects.toBe(failure);
+    expect(metrics.at(-1)).toMatchObject({ phase: 'read-error' });
+  });
+
+  it('preserves an iterator cancellation failure when a later stream cancel resolves', async () => {
+    const failure = new Error('source cancel failed');
+    let rejectCancellation!: (reason: Error) => void;
+    let cancelStarted!: () => void;
+    const started = new Promise<void>((resolve) => { cancelStarted = resolve; });
+    const cancellation = new Promise<void>((_, reject) => { rejectCancellation = reject; });
+    const stream = new ReadableStream({ cancel() { cancelStarted(); return cancellation; } });
+    page.fetch = async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    initializeCapture(chatgptAdapter);
+    const body = (await page.fetch(conversation, { method: 'POST' })).body!;
+    const iterator = body.values();
+    const first = iterator.return!();
+    await started;
+
+    await expect(body.cancel()).resolves.toBeUndefined();
+    rejectCancellation(failure);
+    await expect(first).rejects.toBe(failure);
+    expect(metrics.at(-1)).toMatchObject({ phase: 'read-error' });
   });
 });
