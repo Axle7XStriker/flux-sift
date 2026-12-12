@@ -35,6 +35,11 @@ export class SseFramer {
     this.onFirstEvent = onFirstEvent;
   }
 
+  // A decoder that strips the BOM has already handled the one allowed signature.
+  skipBomCheck(): void {
+    this.bomPrefixLength = null;
+  }
+
   // Process units that the application consumed through a text decoder.
   consumeText(text: string): void {
     // Use UTF-16 offsets to compare each decoded unit with the marker strings.

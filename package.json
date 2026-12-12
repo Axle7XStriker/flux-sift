@@ -9,6 +9,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run tests/unit",
+    "test:performance": "vitest run tests/performance",
     "test:browser": "npm run build && playwright test tests/browser"
   },
   "devDependencies": {

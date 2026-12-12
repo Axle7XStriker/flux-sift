@@ -7,6 +7,7 @@ interface TabRecording {
   documentId?: string;
   // Give each enabled recording a distinct identity so old requests cannot join a new recording.
   generation: string | null;
+  enabledAt?: number;
   // Remember admitted request IDs per document so replayed starts cannot recreate records.
   lastStarted: Record<string, number>;
   // Keep the latest snapshot for each unfinished request across worker restarts.
@@ -95,6 +96,7 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
       const recording = recordings[tab.id];
       if (!recording?.generation || (recording.documentId && recording.documentId !== documentId)) return ok;
 
+
       // Use the sanitized snapshot produced by runtime validation.
       const { payload: snapshot } = message;
       // Attach worker-owned identity to the metadata before it enters storage.
@@ -105,6 +107,9 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
       const previous = recording.active[key];
 
       if (snapshot.phase === 'pending') {
+        // A delayed start belongs to the recording that was enabled when the bridge saw it.
+        if (message.publishedAt !== undefined && recording.enabledAt !== undefined &&
+            message.publishedAt < recording.enabledAt) return ok;
         // The capture hook assigns increasing request IDs within each document.
         const serial = Number(snapshot.id.slice(1));
         if (snapshot.seq !== 1 || serial <= (recording.lastStarted[documentId] ?? 0)) return ok;
@@ -148,6 +153,7 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
       recordings[message.tabId] = {
         ...current,
         generation: message.enabled ? crypto.randomUUID() : null,
+        enabledAt: performance.timeOrigin + performance.now(),
         lastStarted: current?.lastStarted ?? {},
         active: {},
       };
@@ -198,7 +204,12 @@ function parseMessage(value: unknown): Message | undefined {
     case 'CAPTURE_SNAPSHOT': {
       // Accept only allowlisted capture fields, even when a caller bypasses the bridge.
       const payload = parseCaptureSnapshot(value.payload);
-      if (payload) return { type: value.type, payload };
+      if (!payload) return;
+      const { publishedAt } = value;
+      if (publishedAt === undefined) return { type: value.type, payload };
+      if (payload.phase === 'pending' && typeof publishedAt === 'number' && Number.isFinite(publishedAt) && publishedAt >= 0) {
+        return { type: value.type, payload, publishedAt };
+      }
       return;
     }
     case 'SET_CAPTURING':
