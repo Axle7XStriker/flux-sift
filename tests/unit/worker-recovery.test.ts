@@ -40,7 +40,7 @@ async function createWorkerFixture() {
       },
     },
     storage: { local, session },
-    tabs: { sendMessage: vi.fn(async () => {}), onRemoved: { addListener: tabRemovedListeners } },
+    tabs: { sendMessage: vi.fn(async () => true), onRemoved: { addListener: tabRemovedListeners } },
     webNavigation: { onCommitted: { addListener: vi.fn() } },
   });
   async function restart() {

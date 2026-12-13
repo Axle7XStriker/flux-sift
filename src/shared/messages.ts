@@ -3,8 +3,10 @@ import type { CaptureSnapshot } from "./schema";
 // Window events carry JSON metadata from the page hook to the isolated bridge.
 export const CAPTURE_EVENT = 'flux-sift:capture:v1';
 export const RECORDING_EVENT = 'flux-sift:recording:v1';
+export const RECORDING_CHANGED_EVENT = 'flux-sift:recording-changed:v1';
+export const RECORDING_PENDING = 'pending';
 
-export type CaptureState = { type: 'CAPTURE_STATE'; generation: string | null };
+export type CaptureState = { type: 'CAPTURE_STATE'; generation: string | null; enabledAt?: number };
 // Capture diagnostics can request the current hook status.
 export const PING_EVENT = 'flux-sift:ping:v1';
 // Capture answers with its version and whether its fetch wrapper is still installed.

@@ -49,21 +49,27 @@ describe('capture', () => {
 
   it('skips request inspection without consent and stops inspecting an old stream after opt-out', async () => {
     let generation: string | null = null;
+    let notifyRecordingChanged: (() => void) | undefined;
     const matchRequestRoute = vi.fn(chatgptAdapter.matchRequestRoute);
     page.fetch = async () => sseResponse(['data: [DONE]\n\n']);
-    installCapture({ ...chatgptAdapter, matchRequestRoute }, () => generation);
+    installCapture({ ...chatgptAdapter, matchRequestRoute }, () => generation, undefined,
+      (listener) => { notifyRecordingChanged = listener; });
 
     const offResponse = await page.fetch(conversation, { method: 'POST' });
     expect(await offResponse.text()).toBe('data: [DONE]\n\n');
     expect(matchRequestRoute).not.toHaveBeenCalled();
 
     generation = 'first';
-    const response = await page.fetch(conversation, { method: 'POST' });
+    const { signal } = new AbortController();
+    const removeAbortListener = vi.spyOn(signal, 'removeEventListener');
+    const response = await page.fetch(conversation, { method: 'POST', signal });
     const reader = response.body?.getReader();
     if (!reader) throw new Error('Expected a readable response');
     expect(metrics.map(({ phase }) => phase)).toEqual(['pending', 'headers']);
 
     generation = null;
+    notifyRecordingChanged?.();
+    expect(removeAbortListener).toHaveBeenCalledWith('abort', expect.any(Function));
     expect((await reader.read()).done).toBe(false);
     generation = 'second';
     expect((await reader.read()).done).toBe(true);

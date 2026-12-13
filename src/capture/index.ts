@@ -12,7 +12,12 @@ function emit(name: string, value: unknown): void {
 }
 
 // Install both sets of hooks once and answer readiness queries from the panel.
-export function initializeCapture(provider: SseProviderAdapter, recordingGeneration: () => string | null): void {
+export function initializeCapture(
+  provider: SseProviderAdapter,
+  recordingGeneration: () => string | null | undefined,
+  waitForRecording?: () => Promise<string | null>,
+  onRecordingChanged?: (listener: () => void) => void,
+): void {
   // A page-wide symbol survives repeated injection of the content script.
   const flag = Symbol.for('flux-sift.capture.v1');
   if (Reflect.get(window, flag)) return;
@@ -20,10 +25,10 @@ export function initializeCapture(provider: SseProviderAdapter, recordingGenerat
 
   // Both hooks use stream identity to follow a response without retaining finished streams.
   const captureByStream = new WeakMap<ReadableStream<unknown>, RequestCapture>();
-  installStreamHooks(captureByStream, recordingGeneration);
+  installStreamHooks(captureByStream, () => recordingGeneration() ?? null);
   // Keep the installed function so a later ping can detect replacement by the page.
   const fetchHook = installFetchHook(provider, captureByStream, recordingGeneration,
-    (snapshot) => emit(CAPTURE_EVENT, snapshot));
+    (snapshot) => emit(CAPTURE_EVENT, snapshot), waitForRecording, onRecordingChanged);
 
   // Report whether the page still uses the installed fetch hook.
   function reportHookStatus() {

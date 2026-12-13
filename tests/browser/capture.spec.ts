@@ -27,7 +27,18 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
       if (url.pathname === '/') {
         await route.fulfill({
           contentType: 'text/html',
-          body: '<!doctype html><script>window.fetchAtPageStart = window.fetch</script>',
+          body: `<!doctype html><script>
+            window.fetchAtPageStart = window.fetch;
+            if (location.search === '?early') {
+              window.earlyResponse = fetch('/backend-api/f/conversation', { method: 'POST' })
+                .then(async (response) => {
+                  const decoder = new TextDecoder();
+                  let text = '';
+                  for await (const chunk of response.body) text += decoder.decode(chunk, { stream: true });
+                  return text + decoder.decode();
+                });
+            }
+          </script>`,
         });
       } else if (url.pathname === '/backend-api/f/conversation') {
         await route.fulfill({
@@ -329,6 +340,21 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
     await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
       ...exported, capturing: true, active: [],
     });
+    const currentWorker = context.serviceWorkers().find((entry) => entry.url() === worker.url());
+    await currentWorker?.evaluate(() => {
+      const get = chrome.storage.session.get.bind(chrome.storage.session);
+      chrome.storage.session.get = (...args: Parameters<typeof get>) => {
+        chrome.storage.session.get = get;
+        return Promise.reject(new Error('Injected consent-state read failure'));
+      };
+    });
+    await page.goto('https://chatgpt.com/?early');
+    const earlyBody = await page.evaluate(() => Reflect.get(window, 'earlyResponse'));
+    expect(earlyBody).toBe(payload);
+    await expect.poll(async () => {
+      const response = await send({ type: 'EXPORT_HISTORY' });
+      return 'history' in response ? response.history.length : 0;
+    }).toBe(5);
     controls.once('dialog', (dialog) => void dialog.accept());
     await controls.getByRole('button', { name: 'Clear history' }).click();
     await expect(controls.getByText('No recorded requests.')).toBeVisible();
