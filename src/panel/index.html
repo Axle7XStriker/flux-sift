@@ -11,8 +11,9 @@
     <main>
       <header>
         <h1>FluxSift</h1>
-        <button id="record" type="button" disabled>Start recording</button>
       </header>
+      <p id="recording-disclosure">By starting recording, you allow FluxSift to check ChatGPT request URLs and inspect response chunks in this tab. FluxSift saves timing and status metrics on this device. It does not save prompts or response text.</p>
+      <button id="record" type="button" aria-describedby="recording-disclosure" disabled>Start recording</button>
       <p id="status" role="status">Loading recording state…</p>
       <p id="error" role="alert" hidden></p>
 

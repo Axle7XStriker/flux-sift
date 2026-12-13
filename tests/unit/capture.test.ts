@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { initializeCapture } from '../../src/capture';
+import { initializeCapture as installCapture } from '../../src/capture';
 import { chatgptAdapter } from '../../src/providers/chatgpt';
 import type { CaptureSnapshot } from '../../src/shared/schema';
 
@@ -7,6 +7,7 @@ const streamMethods = Object.getOwnPropertyDescriptors(ReadableStream.prototype)
 const readerMethods = [ReadableStreamDefaultReader.prototype, ReadableStreamBYOBReader.prototype]
   .map((prototype) => [prototype, Object.getOwnPropertyDescriptors(prototype)] as const);
 const responseMethods = Object.getOwnPropertyDescriptors(Response.prototype);
+const initializeCapture = (provider: Parameters<typeof installCapture>[0]) => installCapture(provider, () => 'test-recording');
 const conversation = '/backend-api/f/conversation';
 
 function sseResponse(parts: (string | Uint8Array)[]): Response {
@@ -44,6 +45,29 @@ describe('capture', () => {
     Object.defineProperties(Response.prototype, responseMethods);
     for (const [prototype, methods] of readerMethods) Object.defineProperties(prototype, methods);
     vi.unstubAllGlobals();
+  });
+
+  it('skips request inspection without consent and stops inspecting an old stream after opt-out', async () => {
+    let generation: string | null = null;
+    const matchRequestRoute = vi.fn(chatgptAdapter.matchRequestRoute);
+    page.fetch = async () => sseResponse(['data: [DONE]\n\n']);
+    installCapture({ ...chatgptAdapter, matchRequestRoute }, () => generation);
+
+    const offResponse = await page.fetch(conversation, { method: 'POST' });
+    expect(await offResponse.text()).toBe('data: [DONE]\n\n');
+    expect(matchRequestRoute).not.toHaveBeenCalled();
+
+    generation = 'first';
+    const response = await page.fetch(conversation, { method: 'POST' });
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('Expected a readable response');
+    expect(metrics.map(({ phase }) => phase)).toEqual(['pending', 'headers']);
+
+    generation = null;
+    expect((await reader.read()).done).toBe(false);
+    generation = 'second';
+    expect((await reader.read()).done).toBe(true);
+    expect(metrics.map(({ phase }) => phase)).toEqual(['pending', 'headers']);
   });
 
   it.each(['clone', 'tee'] as const)('reports %s and preserves both bodies', async (operation) => {

@@ -3,6 +3,12 @@ import packageJson from './package.json';
 
 // Chrome displays the package version in the installed extension details.
 const { version } = packageJson;
+const icons = {
+  16: 'icons/fluxsift-16.png',
+  32: 'icons/fluxsift-32.png',
+  48: 'icons/fluxsift-48.png',
+  128: 'icons/fluxsift-128.png',
+};
 
 // Declare the capture hook, the isolated bridge, and the background service worker.
 export default defineManifest(async (env) => ({
@@ -11,11 +17,12 @@ export default defineManifest(async (env) => ({
   version: version,
   description: 'Local, metadata-only profiling of supported ChatGPT fetch streams.',
   minimum_chrome_version: '114',
+  icons,
   background: {
     service_worker: 'src/background/index.ts',
   },
   // The toolbar action opens the extension page in Chrome's side panel.
-  action: { default_title: 'Open FluxSift' },
+  action: { default_title: 'Open FluxSift', default_icon: { 16: icons[16], 32: icons[32] } },
   side_panel: {
     default_path: 'src/panel/index.html',
   },

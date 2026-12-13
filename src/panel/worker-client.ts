@@ -1,7 +1,7 @@
 import type { Message, WorkerResponse } from '../shared/messages';
 
 // Limit the panel to the worker's control and query messages.
-type PanelMessage = Exclude<Message, { type: 'CAPTURE_SNAPSHOT' }>;
+type PanelMessage = Exclude<Message, { type: 'CAPTURE_SNAPSHOT' | 'GET_CAPTURE_STATE' }>;
 
 // Keep the panel's application state tied to the worker's snapshot contract.
 export type PanelSnapshot = Extract<WorkerResponse, { capturing: boolean }>;

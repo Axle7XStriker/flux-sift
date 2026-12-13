@@ -8,6 +8,7 @@ import { hasRequestInitAccessor } from './request-init';
 export function installFetchHook(
   provider: SseProviderAdapter,
   captureByStream: WeakMap<ReadableStream<unknown>, RequestCapture>,
+  recordingGeneration: () => string | null,
   publish: (snapshot: CaptureSnapshot) => void,
 ): typeof fetch {
   // Forward with the original receiver, argument list and promise identity.
@@ -17,6 +18,8 @@ export function installFetchHook(
 
   // Track matching requests while forwarding all fetch calls unchanged.
   function fetchHook(this: Window, ...args: Parameters<typeof fetch>): ReturnType<typeof fetch> {
+    const generation = recordingGeneration();
+    if (generation === null) return nativeFetch.apply(this, args);
     // Fetch inputs used for routing and abort detection.
     const [input, init] = args;
     // Provider route label, or null if the request is outside capture.
@@ -36,7 +39,8 @@ export function installFetchHook(
     }
     if (!route) return nativeFetch.apply(this, args);
     // Give each routed request its own clock, counters and SSE framer.
-    const capture = new RequestCapture(`r${++serial}`, route, provider.terminalSseData, publish);
+    const capture = new RequestCapture(`r${++serial}`, route, provider.terminalSseData, publish,
+      () => recordingGeneration() === generation);
     capture.publish('pending');
     // Native fetch promise returned to the application.
     let promise: ReturnType<typeof fetch>;
@@ -49,6 +53,7 @@ export function installFetchHook(
     return observePromise(
       promise,
       (response) => {
+        if (capture.finalized) return;
         // Sample at settlement before content-type parsing or provider code can delay the clock.
         const receivedAt = performance.now();
         // The adapter decides whether the body has framing we can measure.

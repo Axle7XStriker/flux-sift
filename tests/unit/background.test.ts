@@ -27,7 +27,7 @@ test('persists independent recordings, rejects stale updates and invalidates cle
   vi.stubGlobal('chrome', {
     runtime: { id: 'test', getURL: () => extensionUrl, onMessage: { addListener }, onInstalled: { addListener: vi.fn() } },
     storage: { local, session },
-    tabs: { onRemoved: { addListener: vi.fn() } },
+    tabs: { sendMessage: vi.fn(async () => {}), onRemoved: { addListener: vi.fn() } },
     webNavigation: { onCommitted: { addListener: vi.fn() } },
   });
 

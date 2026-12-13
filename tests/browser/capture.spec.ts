@@ -76,6 +76,25 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
       ok: true, capturing: false, active: [], history: [],
     });
     await expect(controls.getByRole('status')).toHaveText('Recording off · ChatGPT');
+    const requestWhileOff = () => page.evaluate(async () => {
+      const snapshots: unknown[] = [];
+      const observe = (event: Event) => {
+        if (event instanceof CustomEvent) snapshots.push(event.detail);
+      };
+      window.addEventListener('flux-sift:capture:v1', observe);
+      try {
+        const response = await fetch('/backend-api/f/conversation', { method: 'POST' });
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of response.body!) chunks.push(chunk);
+        return { snapshots, bytes: chunks.reduce((sum, chunk) => sum + chunk.length, 0) };
+      } finally {
+        window.removeEventListener('flux-sift:capture:v1', observe);
+      }
+    });
+    const offResult = { snapshots: [], bytes: Buffer.byteLength(payload) };
+    expect(await requestWhileOff()).toEqual(offResult);
+    await expect(controls.getByRole('button', { name: 'Start recording' }))
+      .toHaveAccessibleDescription(/inspect response chunks in this tab/);
     await controls.getByRole('button', { name: 'Start recording' }).click();
     await expect(controls.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
 
@@ -317,6 +336,12 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
     expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
       ok: true, capturing: false, active: [], history: [],
     });
+    expect(await requestWhileOff()).toEqual(offResult);
+    await controls.getByRole('button', { name: 'Start recording' }).click();
+    await expect(controls.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
+    await controls.getByRole('button', { name: 'Stop recording' }).click();
+    await expect(controls.getByRole('button', { name: 'Start recording' })).toBeEnabled();
+    expect(await requestWhileOff()).toEqual(offResult);
     // Commit a non-provider document while an image blocks the load event.
     await context.route('https://example.com/', (route) => route.fulfill({
       contentType: 'text/html',

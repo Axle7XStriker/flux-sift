@@ -2,6 +2,9 @@ import type { CaptureSnapshot } from "./schema";
 
 // Window events carry JSON metadata from the page hook to the isolated bridge.
 export const CAPTURE_EVENT = 'flux-sift:capture:v1';
+export const RECORDING_EVENT = 'flux-sift:recording:v1';
+
+export type CaptureState = { type: 'CAPTURE_STATE'; generation: string | null };
 // Capture diagnostics can request the current hook status.
 export const PING_EVENT = 'flux-sift:ping:v1';
 // Capture answers with its version and whether its fetch wrapper is still installed.
@@ -10,6 +13,7 @@ export const READY_EVENT = 'flux-sift:ready:v1';
 // Extension messages used by consumers of captured request metadata.
 export type Message =
     | { type: "CAPTURE_SNAPSHOT"; payload: CaptureSnapshot; publishedAt?: number }
+    | { type: 'GET_CAPTURE_STATE' }
     | { type: "SET_CAPTURING"; tabId: number; enabled: boolean }
     | { type: "GET_SNAPSHOT"; tabId: number }
     | { type: "CLEAR_HISTORY" }
@@ -31,5 +35,6 @@ export interface RequestRecord {
 export type WorkerResponse =
     | { ok: false; error: string }
     | { ok: true }
+    | ({ ok: true } & CaptureState)
     | { ok: true; capturing: boolean; active: RequestRecord[]; history: RequestRecord[] }
     | { ok: true; history: RequestRecord[] };

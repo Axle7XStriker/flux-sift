@@ -25,6 +25,7 @@ export function installStreamReadHooks(
     result: ReadableStreamReadResult<unknown> | IteratorResult<unknown, unknown>,
     iteratorRead = false,
   ): void {
+    if (state.finalized) return;
     if (result.done) {
       if (iteratorRead || !state.cancellationPending) {
         state.finish({ kind: state.terminalMarkerSeen ? 'complete' : 'unconfirmed-eof' });
