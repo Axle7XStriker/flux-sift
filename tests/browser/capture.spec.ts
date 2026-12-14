@@ -101,9 +101,14 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     });
     const offResult = { snapshots: [], bytes: Buffer.byteLength(payload) };
     expect(await requestWhileOff()).toEqual(offResult);
-    const privacyPolicy = controls.getByRole('link', { name: 'Privacy policy' });
-    await expect(privacyPolicy).toHaveAttribute('href', 'https://github.com/Axle7XStriker/flux-sift/blob/main/PRIVACY.md');
-    await expect(privacyPolicy).toHaveAttribute('target', '_blank');
+    const policyOpened = context.waitForEvent('page');
+    await controls.getByRole('link', { name: 'Privacy policy' }).click();
+    const policy = await policyOpened;
+    await expect(policy.getByRole('heading', { name: 'FluxSift privacy policy' })).toBeVisible();
+    await policy.close();
+    await page.bringToFront();
+    await expect(controls.getByRole('button', { name: 'Start recording' }))
+      .toHaveAccessibleDescription(/inspects response chunks in this tab/);
     await controls.getByRole('button', { name: 'Start recording' }).click();
     await expect(controls.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
 

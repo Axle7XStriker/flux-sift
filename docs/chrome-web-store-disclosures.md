@@ -29,6 +29,6 @@ Confirm the three data-use certifications for the release. FluxSift does not sel
 
 ## Privacy policy URL and release checks
 
-- In **Privacy policy**, enter the [public GitHub policy URL](https://github.com/Axle7XStriker/flux-sift/blob/main/PRIVACY.md). Verify the URL opens while signed out.
+- Publish the [bundled privacy policy](../public/privacy.html) at a public HTTPS URL before submitting the extension. Verify that the URL opens while signed out, then enter it in **Privacy policy**.
 - Put the disclosure near the top of the Store listing so users can read it before installing. Suggested copy: “When you click Start recording, FluxSift checks supported request URLs and inspects ChatGPT response stream chunks in that tab. It keeps timing, counts, and status on your device. It does not store prompts or response text. Stop recording ends inspection in that tab.” [Google’s disclosure requirements](https://developer.chrome.com/docs/webstore/program-policies/disclosure-requirements)
 - In the release build, confirm the toolbar popup opens the **Privacy policy** link in a new tab, that starting enables inspection in that tab, and that **Stop recording** and **Clear history** end inspection.

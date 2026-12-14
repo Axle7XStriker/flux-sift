@@ -12,7 +12,7 @@ Observe request lifecycles, streaming events, performance, visible tool activity
 
 The screenshot shows the extension running against a local test fixture.
 
-[Install from source](#install-from-source) · [Record a request](#record-a-request) · [Develop and test](#develop-and-test) · [Architecture](#architecture) · [Troubleshooting](#troubleshooting) · [Privacy policy](PRIVACY.md)
+[Install from source](#install-from-source) · [Record a request](#record-a-request) · [Develop and test](#develop-and-test) · [Architecture](#architecture) · [Troubleshooting](#troubleshooting) · [Privacy policy](public/privacy.html)
 
 ## Install from source
 
@@ -38,8 +38,8 @@ See [Chrome's unpacked extension guide](https://developer.chrome.com/docs/extens
 
 1. Switch to a `chatgpt.com` tab and click the FluxSift extension icon to open its toolbar popup.
 2. Read the disclosure and click **Start recording** before sending a message. FluxSift inspects supported requests and response chunks only while recording is enabled for that tab.
-3. Send a message in ChatGPT. Select a row under **Requests** to see the request details. The panel shows active requests for the selected tab and finalized history from all tabs.
-4. Click **Stop recording** to stop inspecting responses and discard that tab's in-flight entries. Finalized history stays on your device. Closing the panel leaves recording on.
+3. Send a message in ChatGPT. Recording continues while the popup is closed. Reopen the popup from the toolbar and select a row under **Requests** to see its details. The popup shows active requests for the selected tab and finalized history from all tabs.
+4. Click **Stop recording** to stop inspecting responses and discard that tab's in-flight entries. Finalized history stays on your device.
 5. Click **Export JSON** to download finalized history as `flux-sift-history.json`. Click **Clear history** and confirm to stop recording in every tab and delete all stored request history.
 
 ### Read the measurements

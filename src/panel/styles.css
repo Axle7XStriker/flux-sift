@@ -110,6 +110,7 @@ dd {
 
 dt,
 #status,
+#recording-disclosure,
 #empty,
 .timeline {
   color: var(--muted);
