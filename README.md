@@ -12,7 +12,7 @@ Observe request lifecycles, streaming events, performance, visible tool activity
 
 The screenshot shows the extension running against a local test fixture.
 
-[Install from source](#install-from-source) · [Record a request](#record-a-request) · [Develop and test](#develop-and-test) · [Architecture](#architecture) · [Troubleshooting](#troubleshooting)
+[Install from source](#install-from-source) · [Record a request](#record-a-request) · [Develop and test](#develop-and-test) · [Architecture](#architecture) · [Troubleshooting](#troubleshooting) · [Privacy policy](PRIVACY.md)
 
 ## Install from source
 
@@ -37,9 +37,9 @@ See [Chrome's unpacked extension guide](https://developer.chrome.com/docs/extens
 ## Record a request
 
 1. Switch to a `chatgpt.com` tab and click the FluxSift extension icon to open its side panel.
-2. Click **Start recording** before sending a message. Recording starts off and is enabled per tab.
+2. Read the disclosure and click **Start recording** before sending a message. FluxSift inspects supported requests and response chunks only while recording is enabled for that tab.
 3. Send a message in ChatGPT. Select a row under **Requests** to see the request details. The panel shows active requests for the selected tab and finalized history from all tabs.
-4. Click **Stop recording** to discard that tab's in-flight entries and keep finalized history. Closing the panel leaves recording on.
+4. Click **Stop recording** to stop inspecting responses and discard that tab's in-flight entries. Finalized history stays on your device. Closing the panel leaves recording on.
 5. Click **Export JSON** to download finalized history as `flux-sift-history.json`. Click **Clear history** and confirm to stop recording in every tab and delete all stored request history.
 
 ### Read the measurements
@@ -97,7 +97,7 @@ flowchart LR
 | --- | --- |
 | [`src/capture`](src/capture) | Wraps page-world fetch and stream methods. Associates a matching response body with its request by stream identity. Observes reads the application already makes and frames SSE data across chunk boundaries without reading ahead. |
 | [`src/providers`](src/providers) | Defines provider rules for matching requests, classifying response protocols, and recognizing terminal SSE data. The ChatGPT adapter accepts same-origin `POST` fetches to `/backend-api/conversation` and `/backend-api/f/conversation`, with optional trailing slashes. |
-| [`src/bridge`](src/bridge) | Parses page events as untrusted input and forwards allowlisted snapshots through Chrome runtime messaging. Retries a final snapshot once if a transient failure prevents acknowledgement. |
+| [`src/bridge`](src/bridge) | Receives the tab's recording state from the worker and makes it available to the capture hook. Validates page snapshots before forwarding them through Chrome runtime messaging. |
 | [`src/shared`](src/shared) | Defines the snapshot schema, metric fields, event names, and worker messages used across browser contexts. |
 | [`src/background`](src/background) | Validates snapshots again, checks Chrome's sender identity, admits requests for opted-in tabs, and serializes recording and storage operations. |
 | [`src/panel`](src/panel) | Queries the active tab and worker state, refreshes on tab or storage changes, renders request details, and downloads JSON exports. |

@@ -24,11 +24,15 @@ test('persists independent recordings, rejects stale updates and invalidates cle
   const addListener = vi.fn<(listener: Parameters<typeof chrome.runtime.onMessage.addListener>[0]) => void>();
   // Give control messages a trusted extension origin.
   const extensionUrl = 'chrome-extension://test/';
+  const sendCaptureState = vi.fn(async () => true);
   vi.stubGlobal('chrome', {
     runtime: { id: 'test', getURL: () => extensionUrl, onMessage: { addListener }, onInstalled: { addListener: vi.fn() } },
     storage: { local, session },
-    tabs: { onRemoved: { addListener: vi.fn() } },
-    webNavigation: { onCommitted: { addListener: vi.fn() } },
+    tabs: { sendMessage: sendCaptureState, onRemoved: { addListener: vi.fn() } },
+    webNavigation: {
+      getFrame: vi.fn(async () => ({ url: 'https://chatgpt.com/' })),
+      onCommitted: { addListener: vi.fn() },
+    },
   });
 
   // Reload the module to reset worker memory while retaining both storage areas.
@@ -102,7 +106,13 @@ test('persists independent recordings, rejects stale updates and invalidates cle
     { tabId: 2, snapshot: { phase: 'aborted' } }, { tabId: 1, snapshot: { phase: 'complete' } },
   ] });
 
-  await send({ type: 'CLEAR_HISTORY' });
+  sendCaptureState.mockRejectedValueOnce(new Error('Bridge unavailable'));
+  expect(await send({ type: 'SET_CAPTURING', tabId: 1, enabled: false })).toMatchObject({ ok: false });
+  expect(await query(1)).toMatchObject({ capturing: true });
+  send = await startWorker();
+  sendCaptureState.mockClear();
+  expect(await send({ type: 'CLEAR_HISTORY' })).toEqual({ ok: true });
+  expect(sendCaptureState).toHaveBeenCalledWith(1, { type: 'CAPTURE_STATE', generation: null }, { frameId: 0 });
   expect(local.values).toEqual({});
   expect(await query(1)).toEqual({ ok: true, capturing: false, active: [], history: [] });
   await enable(1);

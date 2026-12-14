@@ -8,15 +8,32 @@ import { hasRequestInitAccessor } from './request-init';
 export function installFetchHook(
   provider: SseProviderAdapter,
   captureByStream: WeakMap<ReadableStream<unknown>, RequestCapture>,
+  recordingGeneration: () => string | null | undefined,
   publish: (snapshot: CaptureSnapshot) => void,
+  waitForRecording?: () => Promise<string | null>,
+  onRecordingChanged?: (listener: () => void) => void,
 ): typeof fetch {
   // Forward with the original receiver, argument list and promise identity.
   const nativeFetch = window.fetch;
   // Request IDs are local to this installation and never include the conversation URL.
   let serial = 0;
+  const abortObservers = new Set<RequestCapture>();
+  onRecordingChanged?.(() => {
+    for (const capture of abortObservers) capture.releaseIfInactive();
+  });
 
   // Track matching requests while forwarding all fetch calls unchanged.
   function fetchHook(this: Window, ...args: Parameters<typeof fetch>): ReturnType<typeof fetch> {
+    const generation = recordingGeneration();
+    if (generation === undefined && waitForRecording) {
+      return waitForRecording().then((restored) =>
+        captureFetch(this, args, restored !== null && recordingGeneration() === restored ? restored : null));
+    }
+    return captureFetch(this, args, generation ?? null);
+  }
+
+  function captureFetch(receiver: Window, args: Parameters<typeof fetch>, generation: string | null) {
+    if (generation === null) return nativeFetch.apply(receiver, args);
     // Fetch inputs used for routing and abort detection.
     const [input, init] = args;
     // Provider route label, or null if the request is outside capture.
@@ -34,14 +51,15 @@ export function installFetchHook(
     } catch {
       // If request inspection fails, still let the browser handle the request.
     }
-    if (!route) return nativeFetch.apply(this, args);
+    if (!route) return nativeFetch.apply(receiver, args);
     // Give each routed request its own clock, counters and SSE framer.
-    const capture = new RequestCapture(`r${++serial}`, route, provider.terminalSseData, publish);
+    const capture = new RequestCapture(`r${++serial}`, route, provider.terminalSseData, publish,
+      () => recordingGeneration() === generation);
     capture.publish('pending');
     // Native fetch promise returned to the application.
     let promise: ReturnType<typeof fetch>;
     try {
-      promise = nativeFetch.apply(this, args);
+      promise = nativeFetch.apply(receiver, args);
     } catch (error) {
       capture.finish({ kind: 'fetch-error' });
       throw error;
@@ -49,6 +67,7 @@ export function installFetchHook(
     return observePromise(
       promise,
       (response) => {
+        if (capture.finalized) return;
         // Sample at settlement before content-type parsing or provider code can delay the clock.
         const receivedAt = performance.now();
         // The adapter decides whether the body has framing we can measure.
@@ -70,7 +89,11 @@ export function installFetchHook(
           if (signal.aborted) onAbort();
           else {
             signal.addEventListener('abort', onAbort, { once: true });
-            capture.removeAbortListener = () => signal.removeEventListener('abort', onAbort);
+            abortObservers.add(capture);
+            capture.removeAbortListener = () => {
+              abortObservers.delete(capture);
+              signal.removeEventListener('abort', onAbort);
+            };
           }
         }
       },

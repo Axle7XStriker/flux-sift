@@ -39,7 +39,7 @@ async function sample(enabled: boolean): Promise<number> {
   vi.stubGlobal('document', { baseURI: 'https://chatgpt.com/' });
 
   try {
-    if (enabled) initializeCapture(chatgptAdapter);
+    if (enabled) initializeCapture(chatgptAdapter, () => 'test-recording');
     const start = performance.now();
     const bodies = await Promise.all(Array.from({ length: concurrency }, async () => {
       const response = await page.fetch('/backend-api/f/conversation', { method: 'POST' });

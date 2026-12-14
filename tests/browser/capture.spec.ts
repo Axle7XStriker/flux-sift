@@ -27,7 +27,18 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
       if (url.pathname === '/') {
         await route.fulfill({
           contentType: 'text/html',
-          body: '<!doctype html><script>window.fetchAtPageStart = window.fetch</script>',
+          body: `<!doctype html><script>
+            window.fetchAtPageStart = window.fetch;
+            if (location.search === '?early') {
+              window.earlyResponse = fetch('/backend-api/f/conversation', { method: 'POST' })
+                .then(async (response) => {
+                  const decoder = new TextDecoder();
+                  let text = '';
+                  for await (const chunk of response.body) text += decoder.decode(chunk, { stream: true });
+                  return text + decoder.decode();
+                });
+            }
+          </script>`,
         });
       } else if (url.pathname === '/backend-api/f/conversation') {
         await route.fulfill({
@@ -76,6 +87,25 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
       ok: true, capturing: false, active: [], history: [],
     });
     await expect(controls.getByRole('status')).toHaveText('Recording off · ChatGPT');
+    const requestWhileOff = () => page.evaluate(async () => {
+      const snapshots: unknown[] = [];
+      const observe = (event: Event) => {
+        if (event instanceof CustomEvent) snapshots.push(event.detail);
+      };
+      window.addEventListener('flux-sift:capture:v1', observe);
+      try {
+        const response = await fetch('/backend-api/f/conversation', { method: 'POST' });
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of response.body!) chunks.push(chunk);
+        return { snapshots, bytes: chunks.reduce((sum, chunk) => sum + chunk.length, 0) };
+      } finally {
+        window.removeEventListener('flux-sift:capture:v1', observe);
+      }
+    });
+    const offResult = { snapshots: [], bytes: Buffer.byteLength(payload) };
+    expect(await requestWhileOff()).toEqual(offResult);
+    await expect(controls.getByRole('button', { name: 'Start recording' }))
+      .toHaveAccessibleDescription(/inspect response chunks in this tab/);
     await controls.getByRole('button', { name: 'Start recording' }).click();
     await expect(controls.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
 
@@ -310,6 +340,21 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
     await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
       ...exported, capturing: true, active: [],
     });
+    const currentWorker = context.serviceWorkers().find((entry) => entry.url() === worker.url());
+    await currentWorker?.evaluate(() => {
+      const get = chrome.storage.session.get.bind(chrome.storage.session);
+      chrome.storage.session.get = (...args: Parameters<typeof get>) => {
+        chrome.storage.session.get = get;
+        return Promise.reject(new Error('Injected consent-state read failure'));
+      };
+    });
+    await page.goto('https://chatgpt.com/?early');
+    const earlyBody = await page.evaluate(() => Reflect.get(window, 'earlyResponse'));
+    expect(earlyBody).toBe(payload);
+    await expect.poll(async () => {
+      const response = await send({ type: 'EXPORT_HISTORY' });
+      return 'history' in response ? response.history.length : 0;
+    }).toBe(5);
     controls.once('dialog', (dialog) => void dialog.accept());
     await controls.getByRole('button', { name: 'Clear history' }).click();
     await expect(controls.getByText('No recorded requests.')).toBeVisible();
@@ -317,6 +362,12 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
     expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
       ok: true, capturing: false, active: [], history: [],
     });
+    expect(await requestWhileOff()).toEqual(offResult);
+    await controls.getByRole('button', { name: 'Start recording' }).click();
+    await expect(controls.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
+    await controls.getByRole('button', { name: 'Stop recording' }).click();
+    await expect(controls.getByRole('button', { name: 'Start recording' })).toBeEnabled();
+    expect(await requestWhileOff()).toEqual(offResult);
     // Commit a non-provider document while an image blocks the load event.
     await context.route('https://example.com/', (route) => route.fulfill({
       contentType: 'text/html',

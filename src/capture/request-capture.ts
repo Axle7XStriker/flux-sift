@@ -26,11 +26,25 @@ export class RequestCapture {
   // Stream hooks consult the current mode before transferring observation to a decoder.
   mode: CaptureSnapshot['mode'] = 'unread';
   // Competing completion paths must emit only one final snapshot.
-  finalized = false;
+  private finished = false;
+  get finalized(): boolean {
+    this.releaseIfInactive();
+    return this.finished;
+  }
+
+  releaseIfInactive(): void {
+    if (!this.finished && !this.isRecording()) this.release();
+  }
   // A pending read can reach EOF before its cancellation promise settles.
   cancellationPending = false;
   // Release the request signal's reference to this capture when it finishes.
-  removeAbortListener?: () => void;
+  removeAbortListener: (() => void) | undefined;
+
+  private release(): void {
+    this.finished = true;
+    this.removeAbortListener?.();
+    this.removeAbortListener = undefined;
+  }
 
   // Bind the safe route label, page-local ID and publication callback to this request.
   constructor(
@@ -38,6 +52,7 @@ export class RequestCapture {
     private readonly route: string,
     marker: string,
     private readonly emit: (snapshot: CaptureSnapshot) => void,
+    private readonly isRecording: () => boolean,
   ) {
     this.framer = new SseFramer(marker, () => {
       this.metrics.firstEventMs = this.elapsed();
@@ -100,6 +115,7 @@ export class RequestCapture {
 
   // Publish an independent snapshot so later reads cannot change previously emitted metrics.
   publish(phase: CaptureSnapshot['phase'], reason: CaptureSnapshot['reason'] = null): void {
+    if (!this.isRecording()) return;
     this.emit({
       id: this.id,
       seq: ++this.seq,
@@ -115,8 +131,7 @@ export class RequestCapture {
   // A provider marker confirms completion even if the application subsequently aborts or cancels.
   finish(outcome: CaptureOutcome): void {
     if (this.finalized) return;
-    this.finalized = true;
-    this.removeAbortListener?.();
+    this.release();
     if (this.terminalMarkerSeen && (outcome.kind === 'aborted' || outcome.kind === 'cancelled')) {
       this.publish('complete', outcome.kind === 'aborted' ? 'terminal-marker-abort' : 'terminal-marker-cancel');
     } else {
