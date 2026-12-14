@@ -16,6 +16,7 @@
 
 body {
   margin: 0;
+  width: 400px;
 }
 
 main {
@@ -29,6 +30,14 @@ footer {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+header {
+  margin-bottom: 12px;
+}
+
+a {
+  color: var(--accent);
 }
 
 h1, h2 {
@@ -63,7 +72,7 @@ button:enabled:hover {
   color: var(--rose);
 }
 
-:is(button, select):focus-visible {
+:is(a, button, select):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -102,7 +111,6 @@ dd {
 dt,
 #status,
 #empty,
-#recording-disclosure,
 .timeline {
   color: var(--muted);
 }
@@ -127,4 +135,24 @@ meter::-webkit-meter-optimum-value {
 
 footer {
   margin-top: 12px;
+}
+
+dialog {
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+  padding: 10px 12px;
+  background: var(--background);
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+dialog p {
+  margin: 0 0 8px;
+}
+
+dialog form {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

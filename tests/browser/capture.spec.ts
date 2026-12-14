@@ -11,7 +11,7 @@ const payload = 'data: browser-fixture €\r\n\r\ndata: [DONE]\r\n\r\n';
 // Leave out the terminal marker so cancellation and EOF can be tested separately.
 const partialPayload = 'data: browser-fixture €\n\n';
 
-test('the installed extension records and manages ChatGPT SSE from the side panel', async () => {
+test('the installed extension records and manages ChatGPT SSE from the toolbar popup', async () => {
   // Use a dedicated browser profile so the test runs with the unpacked extension installed.
   const context = await chromium.launchPersistentContext('', {
     executablePath: process.env.CHROME_EXECUTABLE_PATH,
@@ -76,10 +76,7 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
     const controls = await context.newPage();
     await controls.goto(new URL('/src/panel/index.html', worker.url()).href);
     await page.bringToFront();
-    // Verify Chrome wires the toolbar action to the packaged side panel.
-    expect(await worker.evaluate(() => chrome.sidePanel.getPanelBehavior())).toEqual({
-      openPanelOnActionClick: true,
-    });
+    expect(await worker.evaluate(() => chrome.action.getPopup({}))).toBe(controls.url());
     // Exercise the packaged worker through Chrome messaging, as an extension client would.
     const send = (message: Message) =>
       controls.evaluate((command): Promise<WorkerResponse> => chrome.runtime.sendMessage(command), message);
@@ -104,8 +101,9 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
     });
     const offResult = { snapshots: [], bytes: Buffer.byteLength(payload) };
     expect(await requestWhileOff()).toEqual(offResult);
-    await expect(controls.getByRole('button', { name: 'Start recording' }))
-      .toHaveAccessibleDescription(/inspect response chunks in this tab/);
+    const privacyPolicy = controls.getByRole('link', { name: 'Privacy policy' });
+    await expect(privacyPolicy).toHaveAttribute('href', 'https://github.com/Axle7XStriker/flux-sift/blob/main/PRIVACY.md');
+    await expect(privacyPolicy).toHaveAttribute('target', '_blank');
     await controls.getByRole('button', { name: 'Start recording' }).click();
     await expect(controls.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
 
@@ -355,8 +353,14 @@ test('the installed extension records and manages ChatGPT SSE from the side pane
       const response = await send({ type: 'EXPORT_HISTORY' });
       return 'history' in response ? response.history.length : 0;
     }).toBe(5);
-    controls.once('dialog', (dialog) => void dialog.accept());
-    await controls.getByRole('button', { name: 'Clear history' }).click();
+    const clear = controls.getByRole('button', { name: 'Clear history' });
+    const confirmation = controls.getByRole('dialog');
+    await clear.click();
+    await confirmation.getByRole('button', { name: 'Cancel' }).click();
+    await expect(confirmation).toBeHidden();
+    await expect(controls.getByRole('button', { name: 'Export JSON' })).toBeEnabled();
+    await clear.click();
+    await confirmation.getByRole('button', { name: 'Clear history' }).click();
     await expect(controls.getByText('No recorded requests.')).toBeVisible();
     await expect(controls.getByRole('button', { name: 'Start recording' })).toBeEnabled();
     expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({

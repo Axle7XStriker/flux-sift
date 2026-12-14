@@ -36,7 +36,7 @@ See [Chrome's unpacked extension guide](https://developer.chrome.com/docs/extens
 
 ## Record a request
 
-1. Switch to a `chatgpt.com` tab and click the FluxSift extension icon to open its side panel.
+1. Switch to a `chatgpt.com` tab and click the FluxSift extension icon to open its toolbar popup.
 2. Read the disclosure and click **Start recording** before sending a message. FluxSift inspects supported requests and response chunks only while recording is enabled for that tab.
 3. Send a message in ChatGPT. Select a row under **Requests** to see the request details. The panel shows active requests for the selected tab and finalized history from all tabs.
 4. Click **Stop recording** to stop inspecting responses and discard that tab's in-flight entries. Finalized history stays on your device. Closing the panel leaves recording on.
@@ -81,7 +81,7 @@ If Chromium reports missing system libraries on Linux, use `npx playwright insta
 
 ## Architecture
 
-[The manifest](manifest.config.ts) declares a Manifest V3 service worker, a native Chrome side panel, and two scripts injected at `document_start` on `https://chatgpt.com/*`. [Vite and CRXJS](vite.config.ts) package those entry points into `dist`.
+[The manifest](manifest.config.ts) declares a Manifest V3 service worker, a Chrome toolbar popup, and two scripts injected at `document_start` on `https://chatgpt.com/*`. [Vite and CRXJS](vite.config.ts) package those entry points into `dist`.
 
 ```mermaid
 flowchart LR
@@ -90,7 +90,7 @@ flowchart LR
     Bridge -->|"Chrome runtime message"| Worker["Extension service worker"]
     Worker <-->|"Recording state and active requests"| Session["chrome.storage.session"]
     Worker <-->|"Finalized history"| Local["chrome.storage.local"]
-    Worker <-->|"Commands and snapshots"| Panel["Chrome side panel"]
+    Worker <-->|"Commands and snapshots"| Panel["Chrome toolbar popup"]
 ```
 
 | Component | Responsibility |
@@ -112,4 +112,4 @@ flowchart LR
 | A request has missing counters or ends early | Check the protocol, consumption mode, phase, and reason in the request details. Counters depend on the stream APIs used by the page. |
 | The browser suite cannot launch Chromium | Install Playwright's Chromium and any required system dependencies. If using `CHROME_EXECUTABLE_PATH`, check that the executable supports loading unpacked extensions through launch flags. |
 
-For worker errors, open the **service worker** inspector on the extension card. Use the ChatGPT tab's DevTools for capture and bridge errors, and inspect the side panel for UI errors.
+For worker errors, open the **service worker** inspector on the extension card. Use the ChatGPT tab's DevTools for capture and bridge errors, and inspect the toolbar popup for UI errors.
