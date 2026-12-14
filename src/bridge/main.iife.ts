@@ -7,8 +7,9 @@ let revision = 0;
 
 function setGeneration(value: typeof generation) {
   if (generation === value) return;
+  const hadActiveRecording = typeof generation === 'string';
   generation = value;
-  window.dispatchEvent(new Event(RECORDING_CHANGED_EVENT));
+  if (hadActiveRecording) window.dispatchEvent(new Event(RECORDING_CHANGED_EVENT));
 }
 
 function recordingToken(value: string | null, enabledAt: unknown): string | null {

@@ -26,13 +26,14 @@ export function installFetchHook(
   function fetchHook(this: Window, ...args: Parameters<typeof fetch>): ReturnType<typeof fetch> {
     const generation = recordingGeneration();
     if (generation === undefined && waitForRecording) {
-      return waitForRecording().then((restored) => captureFetch(this, args, restored));
+      return waitForRecording().then((restored) =>
+        captureFetch(this, args, restored !== null && recordingGeneration() === restored ? restored : null));
     }
     return captureFetch(this, args, generation ?? null);
   }
 
   function captureFetch(receiver: Window, args: Parameters<typeof fetch>, generation: string | null) {
-    if (generation === null || recordingGeneration() !== generation) return nativeFetch.apply(receiver, args);
+    if (generation === null) return nativeFetch.apply(receiver, args);
     // Fetch inputs used for routing and abort detection.
     const [input, init] = args;
     // Provider route label, or null if the request is outside capture.
