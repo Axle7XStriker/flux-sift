@@ -1,12 +1,11 @@
 import type { Message, WorkerResponse } from '../shared/messages';
 
 // Limit the panel to the worker's control and query messages.
-type PanelMessage = Exclude<Message, { type: 'CAPTURE_SNAPSHOT' | 'GET_CAPTURE_STATE' }>;
+type PanelMessage = Exclude<Message, { type: 'CAPTURE_SNAPSHOT' }>;
 
 // Keep the panel's application state tied to the worker's snapshot contract.
-export type PanelSnapshot = Extract<WorkerResponse, { capturing: boolean }>;
+export type PanelSnapshot = Extract<WorkerResponse, { active: unknown }>;
 
-// Use Chrome runtime messaging as the sole source of recording state and metadata.
 export async function send(message: PanelMessage) {
   // Surface worker or delivery errors through the same UI error path.
   const response: WorkerResponse | undefined = await chrome.runtime.sendMessage(message);
@@ -15,11 +14,10 @@ export async function send(message: PanelMessage) {
   return response;
 }
 
-// Load global history alongside the current tab's recording state and active requests.
 export async function getSnapshot(tabId: number): Promise<PanelSnapshot> {
   // Ensure a command acknowledgement cannot be rendered as application state.
   const response = await send({ type: 'GET_SNAPSHOT', tabId });
-  if (!('capturing' in response)) throw new Error('Missing recording state.');
+  if (!('active' in response)) throw new Error('Missing request metrics.');
   return response;
 }
 

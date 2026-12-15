@@ -9,14 +9,10 @@ function element<T extends HTMLElement>(id: string, type: { new (): T }): T {
   return target;
 }
 
-// Bind the HTML controls once so refreshes can preserve focus and selection.
-const record = element('record', HTMLButtonElement);
 // Download history on demand from the worker.
 const exportButton = element('export', HTMLButtonElement);
-// Clear persisted history and stop recording from one control.
 const clear = element('clear', HTMLButtonElement);
 const clearConfirmation = element('clear-confirmation', HTMLDialogElement);
-// Show recording state for the active tab.
 const status = element('status', HTMLParagraphElement);
 // Report failed worker requests next to the controls.
 const error = element('error', HTMLParagraphElement);
@@ -29,12 +25,8 @@ const empty = element('empty', HTMLParagraphElement);
 
 // Keep tab events from other Chrome windows from changing this panel's scope.
 const panelWindow = chrome.windows.getCurrent();
-// Capture the tab and recording state together so a toggle only targets the displayed tab.
-let recording: { tabId: number; enabled: boolean } | undefined;
 // Track available data to keep export and clear controls consistent during commands.
 let hasHistory = false;
-// Enable clearing once the worker has reported its state.
-let hasSnapshot = false;
 // Serialize UI commands so a second click cannot race an outstanding worker operation.
 let commandPending = false;
 // Coalesce notifications that arrive while the panel is reading a snapshot.
@@ -48,9 +40,7 @@ let errorSource: 'refresh' | 'command' | undefined;
 
 // Update enablement when a snapshot arrives or a command starts or finishes.
 function updateControls() {
-  record.disabled = commandPending || !recording;
-  exportButton.disabled = commandPending || !hasHistory;
-  clear.disabled = commandPending || !hasSnapshot;
+  exportButton.disabled = clear.disabled = commandPending || !hasHistory;
 }
 
 // Make browser and worker errors visible without replacing request details.
@@ -82,24 +72,16 @@ async function refreshSnapshots() {
       // Chrome supplies the tab's URL on supported hosts through host permissions.
       const [tab] = await chrome.tabs.query({ windowId, active: true });
       if (tab?.id === undefined) {
-        recording = undefined;
         status.textContent = 'No active tab.';
         continue;
       }
 
-      // Fetch a coherent view of recording, live requests, and completed history.
       const snapshot = await getSnapshot(tab.id);
       // A queued refresh will read the new tab after a switch.
       if (revision !== tabRevision) continue;
-      // Only ChatGPT tabs can start recording, while history remains available everywhere.
       const supported = isChatGPT(tab.url);
-      recording = supported ? { tabId: tab.id, enabled: snapshot.capturing } : undefined;
       hasHistory = snapshot.history.length > 0;
-      hasSnapshot = true;
-      record.textContent = snapshot.capturing && supported ? 'Stop recording' : 'Start recording';
-      status.textContent = supported
-        ? (snapshot.capturing ? 'Recording · ChatGPT' : 'Recording off · ChatGPT')
-        : 'Open ChatGPT to record requests.';
+      status.textContent = supported ? '' : 'Open ChatGPT to see live request metrics.';
       renderRequests({ requests, details, empty, active: supported ? snapshot.active : [], history: snapshot.history });
       if (errorSource === 'refresh') error.hidden = true;
     } catch (cause) {
@@ -133,18 +115,6 @@ function isChatGPT(url: string | undefined): boolean {
   return protocol === 'https:' && origin === 'https://chatgpt.com';
 }
 
-record.addEventListener('click', () => {
-  // Preserve the displayed intent while checking that the tab is still eligible.
-  const target = recording;
-  if (!target) return;
-  void run(async () => {
-    // Chrome can commit a new document before delivering its navigation event.
-    const tab = await chrome.tabs.get(target.tabId);
-    if (recording?.tabId === target.tabId && recording.enabled === target.enabled && tab.active && isChatGPT(tab.url)) {
-      await send({ type: 'SET_CAPTURING', tabId: target.tabId, enabled: !target.enabled });
-    }
-  });
-});
 exportButton.addEventListener('click', () => void run(downloadHistory));
 clear.addEventListener('click', () => {
   clearConfirmation.returnValue = '';
@@ -156,13 +126,9 @@ clearConfirmation.addEventListener('close', () => {
   }
 });
 
-// Disable the previous tab's recording control as soon as Chrome switches tabs.
 async function refreshWindow(windowId: number) {
   if ((await panelWindow).id !== windowId) return;
   tabRevision += 1;
-  recording = undefined;
-  status.textContent = 'Loading recording state…';
-  updateControls();
   await refresh();
 }
 
@@ -181,6 +147,6 @@ chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
 });
 // Use storage changes as invalidation signals and read actual data through the worker.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if ((area === 'session' && changes.recordings) || (area === 'local' && changes.history)) void refresh();
+  if ((area === 'session' && changes.requestsByTab) || (area === 'local' && changes.history)) void refresh();
 });
 void refresh();

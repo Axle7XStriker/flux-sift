@@ -14,9 +14,8 @@ interface RequestView {
   history: RequestRecord[];
 }
 
-// Keep page-local IDs distinct across documents, tabs, and recording sessions.
-function requestKey({ tabId, documentId, generation, snapshot }: RequestRecord): string {
-  return JSON.stringify([tabId, documentId, generation, snapshot.id]);
+function requestKey({ tabId, documentId, snapshot }: RequestRecord): string {
+  return JSON.stringify([tabId, documentId, snapshot.id]);
 }
 
 // Distinguish an unavailable time from a measured zero.

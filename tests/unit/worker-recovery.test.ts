@@ -41,7 +41,10 @@ async function createWorkerFixture() {
     },
     storage: { local, session },
     tabs: { sendMessage: vi.fn(async () => true), onRemoved: { addListener: tabRemovedListeners } },
-    webNavigation: { onCommitted: { addListener: vi.fn() } },
+    webNavigation: {
+      getFrame: async ({ tabId }: { tabId: number }) => ({ documentId: content(tabId).documentId }),
+      onCommitted: { addListener: vi.fn() },
+    },
   });
   async function restart() {
     vi.resetModules();
@@ -70,11 +73,9 @@ function snapshot(id: string, phase: 'pending' | 'complete', seq: number) {
 
 test('a tab closure discards its pending requests and preserves completed history and other tabs', async () => {
   const { send, content, closeTab, restart } = await createWorkerFixture();
-  const enable = (tabId: number) => send({ type: 'SET_CAPTURING', tabId, enabled: true });
   const capture = (tabId: number, ...args: Parameters<typeof snapshot>) =>
     send({ type: 'CAPTURE_SNAPSHOT', payload: snapshot(...args) }, content(tabId));
 
-  await Promise.all([enable(1), enable(2)]);
   await Promise.all([capture(1, 'r1', 'pending', 1), capture(2, 'r1', 'pending', 1)]);
   await capture(1, 'r1', 'complete', 2);
   await capture(1, 'r2', 'pending', 1);
@@ -84,10 +85,10 @@ test('a tab closure discards its pending requests and preserves completed histor
 
   const history = [{ tabId: 1, snapshot: { id: 'r1', phase: 'complete' } }];
   expect(await send({ type: 'GET_SNAPSHOT', tabId: 1 })).toMatchObject({
-    ok: true, capturing: false, active: [], history,
+    ok: true, active: [], history,
   });
   expect(await send({ type: 'GET_SNAPSHOT', tabId: 2 })).toMatchObject({
-    ok: true, capturing: true, active: [{ tabId: 2, snapshot: { id: 'r1', phase: 'pending' } }], history,
+    ok: true, active: [{ tabId: 2, snapshot: { id: 'r1', phase: 'pending' } }], history,
   });
 });
 
@@ -96,13 +97,12 @@ test.each(['write', 'read', 'port'] as const)('recovers pending admission after 
   const page = new EventTarget();
   vi.stubGlobal('window', page);
   await import('../../src/bridge/index');
-  await send({ type: 'SET_CAPTURING', tabId: 1, enabled: true });
 
   const publish = (...args: Parameters<typeof snapshot>) =>
     page.dispatchEvent(new CustomEvent(CAPTURE_EVENT, { detail: JSON.stringify(snapshot(...args)) }));
 
   if (failure === 'write') session.set.mockRejectedValueOnce(new Error('Interrupted pending write'));
-  if (failure === 'read') session.get.mockRejectedValueOnce(new Error('Interrupted recording read'));
+  if (failure === 'read') session.get.mockRejectedValueOnce(new Error('Interrupted request state read'));
   if (failure === 'port') disconnect.mockReturnValueOnce(true);
   publish('r1', 'pending', 1);
   if (failure === 'port') await expect(delivered[0]).rejects.toThrow('Worker port closed');
@@ -120,15 +120,13 @@ test.each(['write', 'read', 'port'] as const)('recovers pending admission after 
   });
 });
 
-test('does not admit delayed starts into a replacement recording', async () => {
+test('archives delayed in-progress requests after clearing history', async () => {
   const { send, session, delivered, restart } = await createWorkerFixture();
   const page = new EventTarget();
   vi.stubGlobal('window', page);
   await import('../../src/bridge/index');
-  const enable = () => send({ type: 'SET_CAPTURING', tabId: 1, enabled: true });
   const publish = (...args: Parameters<typeof snapshot>) =>
     page.dispatchEvent(new CustomEvent(CAPTURE_EVENT, { detail: JSON.stringify(snapshot(...args)) }));
-  await enable();
 
   session.set.mockRejectedValueOnce(new Error('Interrupted pending write'));
   publish('r1', 'pending', 1);
@@ -136,13 +134,16 @@ test('does not admit delayed starts into a replacement recording', async () => {
   expect(await delivered[0]).toEqual({ ok: false, error: 'Storage operation failed' });
   await send({ type: 'CLEAR_HISTORY' });
   await restart();
-  await enable();
   publish('r1', 'complete', 2);
   publish('r2', 'complete', 2);
   publish('r3', 'pending', 1);
   publish('r3', 'complete', 2);
 
   await expect.poll(() => send({ type: 'EXPORT_HISTORY' })).toMatchObject({
-    ok: true, history: [{ tabId: 1, snapshot: { id: 'r3', phase: 'complete' } }],
+    ok: true, history: [
+      { tabId: 1, snapshot: { id: 'r3', phase: 'complete' } },
+      { tabId: 1, snapshot: { id: 'r2', phase: 'complete' } },
+      { tabId: 1, snapshot: { id: 'r1', phase: 'complete' } },
+    ],
   });
 });

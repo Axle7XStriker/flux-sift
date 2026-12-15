@@ -5,10 +5,9 @@ import { installStreamReadHooks } from './stream-read-hooks';
 // Let fetch and every body consumer find the same request, including after UTF-8 decoding.
 export function installStreamHooks(
   captureByStream: WeakMap<ReadableStream<unknown>, RequestCapture>,
-  recordingGeneration: () => string | null,
 ): void {
   installStreamReadHooks(captureByStream);
-  installResponseBodyHooks(captureByStream, recordingGeneration);
+  installResponseBodyHooks(captureByStream);
 
   // Transform and branching methods live on the prototype shared by all application streams.
   const readableStreamProto = ReadableStream.prototype;

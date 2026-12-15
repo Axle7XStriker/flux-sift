@@ -10,10 +10,10 @@
       <h1>FluxSift privacy policy</h1>
       <p>FluxSift measures the performance of supported ChatGPT response streams and displays the results in the Chrome toolbar popup.</p>
       <h2>What FluxSift processes</h2>
-      <p>The popup checks whether the active tab is on <code>chatgpt.com</code> so it can offer recording controls. Recording starts off. When you click <strong>Start recording</strong>, FluxSift checks request URLs and methods in that tab to identify supported conversation requests. It reads response status and content type and briefly inspects stream chunks in memory to measure timing and size, count events, and detect completion markers. <strong>Stop recording</strong> ends inspection in that tab and discards in-progress records. Closing the popup leaves recording on.</p>
+      <p>FluxSift automatically saves how long a ChatGPT reply took in milliseconds and whether it finished, even while the popup is closed. It does not save what you typed or what ChatGPT wrote back. FluxSift never sends that text outside the page.</p>
       <p>Saved records contain request, tab, and document identifiers, route labels, timings, counts, and status information. They contain no prompts, response text, or full URLs.</p>
       <h2>Storage and sharing</h2>
-      <p>FluxSift keeps recording state and active requests in Chrome's session storage. It keeps up to 200 finalized request records in local extension storage. <strong>Clear history</strong> stops recording in all tabs and deletes that history. <strong>Export JSON</strong> saves a copy on your device. You control what happens to the exported file.</p>
+      <p>FluxSift keeps active request metrics in Chrome's session storage. It keeps up to 200 finalized request records in local extension storage. <strong>Clear history</strong> deletes completed requests across all tabs. In-progress requests can still finish and appear in history. <strong>Export JSON</strong> saves a copy on your device. You control what happens to the exported file.</p>
       <p>FluxSift processes and stores extension data on your device. It does not send that data to the developers or third parties, sell it, or use it for advertising.</p>
       <p>FluxSift's use of user data complies with the <a href="https://developer.chrome.com/docs/webstore/program-policies/policies#protecting_user_privacy">Chrome Web Store User Data Policy</a>, including the Limited Use requirements.</p>
       <h2>Contact</h2>

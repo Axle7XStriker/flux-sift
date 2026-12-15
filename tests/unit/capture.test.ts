@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { initializeCapture as installCapture } from '../../src/capture';
+import { initializeCapture } from '../../src/capture';
 import { chatgptAdapter } from '../../src/providers/chatgpt';
 import type { CaptureSnapshot } from '../../src/shared/schema';
 
@@ -7,7 +7,6 @@ const streamMethods = Object.getOwnPropertyDescriptors(ReadableStream.prototype)
 const readerMethods = [ReadableStreamDefaultReader.prototype, ReadableStreamBYOBReader.prototype]
   .map((prototype) => [prototype, Object.getOwnPropertyDescriptors(prototype)] as const);
 const responseMethods = Object.getOwnPropertyDescriptors(Response.prototype);
-const initializeCapture = (provider: Parameters<typeof installCapture>[0]) => installCapture(provider, () => 'test-recording');
 const conversation = '/backend-api/f/conversation';
 
 function sseResponse(parts: (string | Uint8Array)[]): Response {
@@ -47,33 +46,19 @@ describe('capture', () => {
     vi.unstubAllGlobals();
   });
 
-  it('skips request inspection without consent and stops inspecting an old stream after opt-out', async () => {
-    let generation: string | null = null;
-    let notifyRecordingChanged: (() => void) | undefined;
-    const matchRequestRoute = vi.fn(chatgptAdapter.matchRequestRoute);
+  it('measures the first reply and releases the abort listener when it finishes', async () => {
     page.fetch = async () => sseResponse(['data: [DONE]\n\n']);
-    installCapture({ ...chatgptAdapter, matchRequestRoute }, () => generation, undefined,
-      (listener) => { notifyRecordingChanged = listener; });
-
-    const offResponse = await page.fetch(conversation, { method: 'POST' });
-    expect(await offResponse.text()).toBe('data: [DONE]\n\n');
-    expect(matchRequestRoute).not.toHaveBeenCalled();
-
-    generation = 'first';
+    initializeCapture(chatgptAdapter);
     const { signal } = new AbortController();
     const removeAbortListener = vi.spyOn(signal, 'removeEventListener');
     const response = await page.fetch(conversation, { method: 'POST', signal });
     const reader = response.body?.getReader();
     if (!reader) throw new Error('Expected a readable response');
-    expect(metrics.map(({ phase }) => phase)).toEqual(['pending', 'headers']);
 
-    generation = null;
-    notifyRecordingChanged?.();
-    expect(removeAbortListener).toHaveBeenCalledWith('abort', expect.any(Function));
     expect((await reader.read()).done).toBe(false);
-    generation = 'second';
     expect((await reader.read()).done).toBe(true);
-    expect(metrics.map(({ phase }) => phase)).toEqual(['pending', 'headers']);
+    expect(metrics.map(({ phase }) => phase)).toEqual(['pending', 'headers', 'streaming', 'complete']);
+    expect(removeAbortListener).toHaveBeenCalledWith('abort', expect.any(Function));
   });
 
   it.each(['clone', 'tee'] as const)('reports %s and preserves both bodies', async (operation) => {
