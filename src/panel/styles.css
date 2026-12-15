@@ -116,18 +116,30 @@ dt,
   color: var(--muted);
 }
 
-meter {
-  display: block;
-  width: 100%;
+.timeline {
+  --waiting-color: var(--accent);
+  --streaming-color: #82dfcc;
 }
 
-meter::-webkit-meter-bar {
-  background: var(--surface);
-  border-color: var(--border);
+.timeline-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(to right, var(--waiting-color) var(--waiting-share), var(--streaming-color) var(--waiting-share));
 }
 
-meter::-webkit-meter-optimum-value {
-  background: var(--accent);
+.timeline-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 6px;
+}
+
+.timeline-waiting {
+  color: var(--waiting-color);
+}
+
+.timeline-streaming {
+  color: var(--streaming-color);
 }
 
 #error {
