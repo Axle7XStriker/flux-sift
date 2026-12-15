@@ -21,10 +21,10 @@ export default defineManifest(async (env) => ({
   background: {
     service_worker: 'src/background/index.ts',
   },
-  // The toolbar action opens the extension page in Chrome's side panel.
-  action: { default_title: 'Open FluxSift', default_icon: { 16: icons[16], 32: icons[32] } },
-  side_panel: {
-    default_path: 'src/panel/index.html',
+  action: {
+    default_title: 'Open FluxSift',
+    default_icon: { 16: icons[16], 32: icons[32] },
+    default_popup: 'src/panel/index.html',
   },
   content_scripts: [
     {
@@ -43,5 +43,5 @@ export default defineManifest(async (env) => ({
   ],
   // Identify supported tabs without requesting access to every tab's URL.
   host_permissions: ['https://chatgpt.com/*'],
-  permissions: ['sidePanel', 'storage', 'webNavigation'],
+  permissions: ['storage', 'webNavigation'],
 }));

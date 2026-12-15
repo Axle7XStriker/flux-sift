@@ -15,6 +15,7 @@ const record = element('record', HTMLButtonElement);
 const exportButton = element('export', HTMLButtonElement);
 // Clear persisted history and stop recording from one control.
 const clear = element('clear', HTMLButtonElement);
+const clearConfirmation = element('clear-confirmation', HTMLDialogElement);
 // Show recording state for the active tab.
 const status = element('status', HTMLParagraphElement);
 // Report failed worker requests next to the controls.
@@ -146,7 +147,11 @@ record.addEventListener('click', () => {
 });
 exportButton.addEventListener('click', () => void run(downloadHistory));
 clear.addEventListener('click', () => {
-  if (window.confirm('Stop recording in all tabs and clear all request history?')) {
+  clearConfirmation.returnValue = '';
+  clearConfirmation.showModal();
+});
+clearConfirmation.addEventListener('close', () => {
+  if (clearConfirmation.returnValue === 'clear') {
     void run(() => send({ type: 'CLEAR_HISTORY' }));
   }
 });
