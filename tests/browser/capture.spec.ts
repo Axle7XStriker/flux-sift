@@ -433,7 +433,7 @@ test('the panel recovers from storage errors and preserves history browsing', as
           id: 'r1', seq: 2, phase: 'complete', protocol: 'SSE', route: 'conversation',
           mode: 'reader', reason: null,
           metrics: {
-            elapsedMs: 160, headersMs: 1, firstReadMs: 2, firstEventMs: 3,
+            elapsedMs: 160, headersMs: 1, firstReadMs: 2, firstEventMs: 60,
             status: 200, bodyBytes: index, chunks: 1, sseEvents: 1, decodedUnits: null,
           },
         },
@@ -456,6 +456,27 @@ test('the panel recovers from storage errors and preserves history browsing', as
     await expect(list.locator('option').first()).toContainText('Doc doc-0');
     await expect(list.locator('option').nth(1)).toContainText('Doc doc-1');
     await expect(stop).toBeEnabled();
+
+    const waiting = panel.getByText('Waiting 60 ms', { exact: true });
+    const streaming = panel.getByText('Streaming 100 ms', { exact: true });
+    await expect(waiting).toBeVisible();
+    await expect(streaming).toBeVisible();
+    const waitingColor = await waiting.evaluate((label) => getComputedStyle(label).color);
+    const streamingColor = await streaming.evaluate((label) => getComputedStyle(label).color);
+    expect(waitingColor).not.toBe(streamingColor);
+    await expect(panel.locator('.timeline-bar')).toHaveCSS(
+      'background-image', `linear-gradient(to right, ${waitingColor} 37.5%, ${streamingColor} 37.5%)`,
+    );
+
+    await panel.emulateMedia({ forcedColors: 'active' });
+    const bar = panel.locator('.timeline-bar');
+    const canvasText = await bar.evaluate((element) => getComputedStyle(element).outlineColor);
+    const canvas = await panel.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+    expect(canvasText).not.toBe(canvas);
+    await expect(bar).toHaveCSS(
+      'background-image', `linear-gradient(to right, ${canvasText} 37.5%, ${canvas} 37.5%)`,
+    );
+    await panel.emulateMedia({ forcedColors: 'none' });
 
     // Scroll independently of the selected row before triggering a redraw.
     const scrollTop = await list.evaluate((element) => {

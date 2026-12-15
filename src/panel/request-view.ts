@@ -26,7 +26,6 @@ function milliseconds(value: number | null): string {
 
 // Show the waiting and streaming intervals on the same time scale.
 function renderTimeline(metrics: RequestRecord['snapshot']['metrics']): HTMLElement {
-  // Keep the text description available when colors are hard to distinguish.
   const timeline = document.createElement('div');
   timeline.className = 'timeline';
   // Compare the first complete SSE event with the full observation time.
@@ -35,13 +34,21 @@ function renderTimeline(metrics: RequestRecord['snapshot']['metrics']): HTMLElem
 
   // Treat requests with no SSE event as waiting throughout the observation.
   const waiting = Math.min(firstEventMs ?? elapsedMs, elapsedMs);
-  // Use a native meter so the waiting fraction remains accessible.
-  const meter = document.createElement('meter');
-  meter.min = 0;
-  meter.max = elapsedMs;
-  meter.value = waiting;
-  meter.setAttribute('aria-label', 'Observed time before the first SSE event');
-  timeline.append(meter, `Waiting ${milliseconds(waiting)} · Streaming ${milliseconds(elapsedMs - waiting)}`);
+  const bar = document.createElement('div');
+  bar.className = 'timeline-bar';
+  bar.style.setProperty('--waiting-share', `${waiting / elapsedMs * 100}%`);
+  bar.setAttribute('aria-hidden', 'true');
+
+  const legend = document.createElement('div');
+  legend.className = 'timeline-legend';
+  const waitingLabel = document.createElement('span');
+  waitingLabel.className = 'timeline-waiting';
+  waitingLabel.textContent = `Waiting ${milliseconds(waiting)}`;
+  const streamingLabel = document.createElement('span');
+  streamingLabel.className = 'timeline-streaming';
+  streamingLabel.textContent = `Streaming ${milliseconds(elapsedMs - waiting)}`;
+  legend.append(waitingLabel, streamingLabel);
+  timeline.append(bar, legend);
   return timeline;
 }
 
