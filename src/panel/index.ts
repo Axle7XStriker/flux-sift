@@ -13,7 +13,6 @@ function element<T extends HTMLElement>(id: string, type: { new (): T }): T {
 const record = element('record', HTMLButtonElement);
 // Download history on demand from the worker.
 const exportButton = element('export', HTMLButtonElement);
-// Clear persisted history and stop recording from one control.
 const clear = element('clear', HTMLButtonElement);
 const clearConfirmation = element('clear-confirmation', HTMLDialogElement);
 // Show recording state for the active tab.
@@ -29,8 +28,7 @@ const empty = element('empty', HTMLParagraphElement);
 
 // Keep tab events from other Chrome windows from changing this panel's scope.
 const panelWindow = chrome.windows.getCurrent();
-// Capture the tab and recording state together so a toggle only targets the displayed tab.
-let recording: { tabId: number; enabled: boolean } | undefined;
+let recordingTabId: number | undefined;
 // Track available data to keep export and clear controls consistent during commands.
 let hasHistory = false;
 // Enable clearing once the worker has reported its state.
@@ -48,7 +46,8 @@ let errorSource: 'refresh' | 'command' | undefined;
 
 // Update enablement when a snapshot arrives or a command starts or finishes.
 function updateControls() {
-  record.disabled = commandPending || !recording;
+  record.hidden = recordingTabId === undefined;
+  record.disabled = commandPending || record.hidden;
   exportButton.disabled = commandPending || !hasHistory;
   clear.disabled = commandPending || !hasSnapshot;
 }
@@ -82,7 +81,7 @@ async function refreshSnapshots() {
       // Chrome supplies the tab's URL on supported hosts through host permissions.
       const [tab] = await chrome.tabs.query({ windowId, active: true });
       if (tab?.id === undefined) {
-        recording = undefined;
+        recordingTabId = undefined;
         status.textContent = 'No active tab.';
         continue;
       }
@@ -91,14 +90,12 @@ async function refreshSnapshots() {
       const snapshot = await getSnapshot(tab.id);
       // A queued refresh will read the new tab after a switch.
       if (revision !== tabRevision) continue;
-      // Only ChatGPT tabs can start recording, while history remains available everywhere.
       const supported = isChatGPT(tab.url);
-      recording = supported ? { tabId: tab.id, enabled: snapshot.capturing } : undefined;
+      recordingTabId = supported && snapshot.capturing ? tab.id : undefined;
       hasHistory = snapshot.history.length > 0;
       hasSnapshot = true;
-      record.textContent = snapshot.capturing && supported ? 'Stop recording' : 'Start recording';
       status.textContent = supported
-        ? (snapshot.capturing ? 'Recording · ChatGPT' : 'Recording off · ChatGPT')
+        ? (snapshot.capturing ? 'Recording · ChatGPT' : 'Recording off · Open a new ChatGPT tab to record again.')
         : 'Open ChatGPT to record requests.';
       renderRequests({ requests, details, empty, active: supported ? snapshot.active : [], history: snapshot.history });
       if (errorSource === 'refresh') error.hidden = true;
@@ -135,13 +132,13 @@ function isChatGPT(url: string | undefined): boolean {
 
 record.addEventListener('click', () => {
   // Preserve the displayed intent while checking that the tab is still eligible.
-  const target = recording;
-  if (!target) return;
+  const target = recordingTabId;
+  if (target === undefined) return;
   void run(async () => {
     // Chrome can commit a new document before delivering its navigation event.
-    const tab = await chrome.tabs.get(target.tabId);
-    if (recording?.tabId === target.tabId && recording.enabled === target.enabled && tab.active && isChatGPT(tab.url)) {
-      await send({ type: 'SET_CAPTURING', tabId: target.tabId, enabled: !target.enabled });
+    const tab = await chrome.tabs.get(target);
+    if (recordingTabId === target && tab.active && isChatGPT(tab.url)) {
+      await send({ type: 'STOP_CAPTURING', tabId: target });
     }
   });
 });
@@ -160,7 +157,7 @@ clearConfirmation.addEventListener('close', () => {
 async function refreshWindow(windowId: number) {
   if ((await panelWindow).id !== windowId) return;
   tabRevision += 1;
-  recording = undefined;
+  recordingTabId = undefined;
   status.textContent = 'Loading recording state…';
   updateControls();
   await refresh();

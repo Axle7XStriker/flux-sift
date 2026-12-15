@@ -6,7 +6,7 @@ export const RECORDING_EVENT = 'flux-sift:recording:v1';
 export const RECORDING_CHANGED_EVENT = 'flux-sift:recording-changed:v1';
 export const RECORDING_PENDING = 'pending';
 
-export type CaptureState = { type: 'CAPTURE_STATE'; generation: string | null; enabledAt?: number };
+export type CaptureState = { type: 'CAPTURE_STATE'; generation: string | null };
 // Capture diagnostics can request the current hook status.
 export const PING_EVENT = 'flux-sift:ping:v1';
 // Capture answers with its version and whether its fetch wrapper is still installed.
@@ -16,7 +16,7 @@ export const READY_EVENT = 'flux-sift:ready:v1';
 export type Message =
     | { type: "CAPTURE_SNAPSHOT"; payload: CaptureSnapshot; publishedAt?: number }
     | { type: 'GET_CAPTURE_STATE' }
-    | { type: "SET_CAPTURING"; tabId: number; enabled: boolean }
+    | { type: "STOP_CAPTURING"; tabId: number }
     | { type: "GET_SNAPSHOT"; tabId: number }
     | { type: "CLEAR_HISTORY" }
     | { type: "EXPORT_HISTORY" };

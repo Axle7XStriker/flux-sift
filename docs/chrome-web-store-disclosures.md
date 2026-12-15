@@ -12,7 +12,7 @@ In the Chrome Web Store Developer Dashboard, open **FluxSift → Privacy practic
 | --- | --- |
 | `storage` | Keeps recording state and active requests in Chrome session storage and up to 200 finalized request records in local extension storage. |
 | `webNavigation` | Detects top-level page loads and reloads so FluxSift can associate requests with the current document and discard stale active requests. |
-| Host access to `https://chatgpt.com/*` | Runs the bundled capture scripts on ChatGPT and lets the panel identify eligible tabs. The scripts inspect supported requests and response stream chunks after the user starts recording in that tab. |
+| Host access to `https://chatgpt.com/*` | Runs the bundled capture scripts on ChatGPT and lets the panel identify eligible tabs. The scripts inspect supported requests and response stream chunks automatically. |
 
 For **Remote code**, select **No** for the current build. The extension runs scripts bundled in the ZIP. It inspects ChatGPT responses as data.
 
@@ -30,5 +30,5 @@ Confirm the three data-use certifications for the release. FluxSift does not sel
 ## Privacy policy URL and release checks
 
 - Publish the [bundled privacy policy](../public/privacy.html) at a public HTTPS URL before submitting the extension. Verify that the URL opens while signed out, then enter it in **Privacy policy**.
-- Put the disclosure near the top of the Store listing so users can read it before installing. Suggested copy: “When you click Start recording, FluxSift checks supported request URLs and inspects ChatGPT response stream chunks in that tab. It keeps timing, counts, and status on your device. It does not store prompts or response text. Stop recording ends inspection in that tab.” [Google’s disclosure requirements](https://developer.chrome.com/docs/webstore/program-policies/disclosure-requirements)
-- In the release build, confirm the toolbar popup opens the **Privacy policy** link in a new tab, that starting enables inspection in that tab, and that **Stop recording** and **Clear history** end inspection.
+- Put the disclosure near the top of the Store listing so users can read it before installing. Suggested copy: “FluxSift automatically checks supported request URLs and inspects ChatGPT response stream chunks. It keeps timing, counts, and status on your device. It does not store prompts or response text. Stop recording ends inspection in that tab.” [Google’s disclosure requirements](https://developer.chrome.com/docs/webstore/program-policies/disclosure-requirements)
+- In the release build, confirm the toolbar popup opens the **Privacy policy** link in a new tab, that inspection begins with the popup closed, that **Stop recording** ends inspection in the current tab, and that **Clear history** discards saved and in-progress records.

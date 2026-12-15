@@ -80,10 +80,7 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     // Exercise the packaged worker through Chrome messaging, as an extension client would.
     const send = (message: Message) =>
       controls.evaluate((command): Promise<WorkerResponse> => chrome.runtime.sendMessage(command), message);
-    expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
-      ok: true, capturing: false, active: [], history: [],
-    });
-    await expect(controls.getByRole('status')).toHaveText('Recording off · ChatGPT');
+    await expect(controls.getByRole('status')).toHaveText('Recording · ChatGPT');
     const requestWhileOff = () => page.evaluate(async () => {
       const snapshots: unknown[] = [];
       const observe = (event: Event) => {
@@ -100,17 +97,16 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
       }
     });
     const offResult = { snapshots: [], bytes: Buffer.byteLength(payload) };
-    expect(await requestWhileOff()).toEqual(offResult);
     const policyOpened = context.waitForEvent('page');
     await controls.getByRole('link', { name: 'Privacy policy' }).click();
     const policy = await policyOpened;
     await expect(policy.getByRole('heading', { name: 'FluxSift privacy policy' })).toBeVisible();
     await policy.close();
     await page.bringToFront();
-    await expect(controls.getByRole('button', { name: 'Start recording' }))
-      .toHaveAccessibleDescription(/inspects response chunks in this tab/);
-    await controls.getByRole('button', { name: 'Start recording' }).click();
-    await expect(controls.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
+    await expect(controls.getByRole('button', { name: 'Start recording' })).toHaveCount(0);
+    const stop = controls.getByRole('button', { name: 'Stop recording' });
+    await expect(stop).toBeEnabled();
+    await expect(stop).toHaveAccessibleDescription(/automatically inspects supported ChatGPT requests/);
 
     // Fail the first archive write to exercise retry across the real bridge and worker.
     await worker.evaluate(() => {
@@ -298,7 +294,7 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     // A non-provider tab disables recording controls while preserving global history.
     await controls.bringToFront();
     await expect(controls.getByRole('status')).toHaveText('Open ChatGPT to record requests.');
-    await expect(controls.getByRole('button', { name: 'Start recording' })).toBeDisabled();
+    await expect(stop).toBeHidden();
     await expect(controls.getByRole('heading', { name: 'r2 · cancelled' })).toBeVisible();
     await page.bringToFront();
     await expect(controls.getByRole('status')).toHaveText('Recording · ChatGPT');
@@ -348,7 +344,7 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
       const get = chrome.storage.session.get.bind(chrome.storage.session);
       chrome.storage.session.get = (...args: Parameters<typeof get>) => {
         chrome.storage.session.get = get;
-        return Promise.reject(new Error('Injected consent-state read failure'));
+        return Promise.reject(new Error('Injected recording-state read failure'));
       };
     });
     await page.goto('https://chatgpt.com/?early');
@@ -367,15 +363,14 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     await clear.click();
     await confirmation.getByRole('button', { name: 'Clear history' }).click();
     await expect(controls.getByText('No recorded requests.')).toBeVisible();
-    await expect(controls.getByRole('button', { name: 'Start recording' })).toBeEnabled();
     expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
-      ok: true, capturing: false, active: [], history: [],
+      ok: true, capturing: true, active: [], history: [],
     });
+    await stop.click();
+    await expect(stop).toBeHidden();
+    await expect(controls.getByRole('status')).toContainText('Recording off');
     expect(await requestWhileOff()).toEqual(offResult);
-    await controls.getByRole('button', { name: 'Start recording' }).click();
-    await expect(controls.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
-    await controls.getByRole('button', { name: 'Stop recording' }).click();
-    await expect(controls.getByRole('button', { name: 'Start recording' })).toBeEnabled();
+    await page.reload();
     expect(await requestWhileOff()).toEqual(offResult);
     // Commit a non-provider document while an image blocks the load event.
     await context.route('https://example.com/', (route) => route.fulfill({
@@ -385,17 +380,14 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     await context.route('https://example.com/pending.png', () => new Promise(() => {}));
     await page.goto('https://example.com/', { waitUntil: 'domcontentloaded' });
     await expect(controls.getByRole('status')).toHaveText('Open ChatGPT to record requests.');
-    await expect(controls.getByRole('button', { name: 'Start recording' })).toBeDisabled();
-    await page.goto('https://chatgpt.com/');
-    expect(await send({ type: 'SET_CAPTURING', tabId, enabled: true })).toEqual({ ok: true });
-    await page.evaluate(async () => { await fetch('/backend-api/f/conversation', { method: 'POST' }); });
-    await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
-      capturing: true, active: [{ snapshot: { phase: 'headers' } }],
-    });
-    await page.close();
-    await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
-      ok: true, capturing: false, active: [], history: [],
-    });
+    await expect(stop).toBeHidden();
+    const fresh = await context.newPage();
+    await fresh.goto('https://chatgpt.com/?early');
+    expect(await fresh.evaluate(() => Reflect.get(window, 'earlyResponse'))).toBe(payload);
+    await expect.poll(async () => {
+      const response = await send({ type: 'EXPORT_HISTORY' });
+      return 'history' in response ? response.history.map((entry) => entry.snapshot.phase) : [];
+    }).toEqual(['complete']);
   } finally {
     await context.close();
   }
@@ -420,7 +412,6 @@ test('the panel recovers from storage errors and preserves history browsing', as
     await page.goto('https://chatgpt.com/');
     await panel.goto(new URL('/src/panel/index.html', worker.url()).href);
     await page.bringToFront();
-    await panel.getByRole('button', { name: 'Start recording' }).click();
     // Keep the Stop assertion available throughout storage failure and recovery.
     const stop = panel.getByRole('button', { name: 'Stop recording' });
     await expect(stop).toBeEnabled();

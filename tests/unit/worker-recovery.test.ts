@@ -41,7 +41,10 @@ async function createWorkerFixture() {
     },
     storage: { local, session },
     tabs: { sendMessage: vi.fn(async () => true), onRemoved: { addListener: tabRemovedListeners } },
-    webNavigation: { onCommitted: { addListener: vi.fn() } },
+    webNavigation: {
+      getFrame: async ({ tabId }: { tabId: number }) => ({ documentId: content(tabId).documentId }),
+      onCommitted: { addListener: vi.fn() },
+    },
   });
   async function restart() {
     vi.resetModules();
@@ -70,11 +73,11 @@ function snapshot(id: string, phase: 'pending' | 'complete', seq: number) {
 
 test('a tab closure discards its pending requests and preserves completed history and other tabs', async () => {
   const { send, content, closeTab, restart } = await createWorkerFixture();
-  const enable = (tabId: number) => send({ type: 'SET_CAPTURING', tabId, enabled: true });
+  const connect = (tabId: number) => send({ type: 'GET_CAPTURE_STATE' }, content(tabId));
   const capture = (tabId: number, ...args: Parameters<typeof snapshot>) =>
     send({ type: 'CAPTURE_SNAPSHOT', payload: snapshot(...args) }, content(tabId));
 
-  await Promise.all([enable(1), enable(2)]);
+  await Promise.all([connect(1), connect(2)]);
   await Promise.all([capture(1, 'r1', 'pending', 1), capture(2, 'r1', 'pending', 1)]);
   await capture(1, 'r1', 'complete', 2);
   await capture(1, 'r2', 'pending', 1);
@@ -92,11 +95,11 @@ test('a tab closure discards its pending requests and preserves completed histor
 });
 
 test.each(['write', 'read', 'port'] as const)('recovers pending admission after a %s failure and worker restart', async (failure) => {
-  const { send, session, delivered, restart, disconnect } = await createWorkerFixture();
+  const { send, content, session, delivered, restart, disconnect } = await createWorkerFixture();
   const page = new EventTarget();
   vi.stubGlobal('window', page);
   await import('../../src/bridge/index');
-  await send({ type: 'SET_CAPTURING', tabId: 1, enabled: true });
+  await send({ type: 'GET_CAPTURE_STATE' }, content(1));
 
   const publish = (...args: Parameters<typeof snapshot>) =>
     page.dispatchEvent(new CustomEvent(CAPTURE_EVENT, { detail: JSON.stringify(snapshot(...args)) }));
@@ -120,23 +123,21 @@ test.each(['write', 'read', 'port'] as const)('recovers pending admission after 
   });
 });
 
-test('does not admit delayed starts into a replacement recording', async () => {
-  const { send, session, delivered, restart } = await createWorkerFixture();
+test('does not admit delayed starts after clearing history', async () => {
+  const { send, content, session, delivered, restart } = await createWorkerFixture();
   const page = new EventTarget();
   vi.stubGlobal('window', page);
   await import('../../src/bridge/index');
-  const enable = () => send({ type: 'SET_CAPTURING', tabId: 1, enabled: true });
   const publish = (...args: Parameters<typeof snapshot>) =>
     page.dispatchEvent(new CustomEvent(CAPTURE_EVENT, { detail: JSON.stringify(snapshot(...args)) }));
-  await enable();
 
+  await send({ type: 'GET_CAPTURE_STATE' }, content(1));
   session.set.mockRejectedValueOnce(new Error('Interrupted pending write'));
   publish('r1', 'pending', 1);
   publish('r2', 'pending', 1);
   expect(await delivered[0]).toEqual({ ok: false, error: 'Storage operation failed' });
   await send({ type: 'CLEAR_HISTORY' });
   await restart();
-  await enable();
   publish('r1', 'complete', 2);
   publish('r2', 'complete', 2);
   publish('r3', 'pending', 1);

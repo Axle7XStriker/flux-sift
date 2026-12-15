@@ -9,7 +9,6 @@ const readReply = Object.getOwnPropertyDescriptor(CharacterData.prototype, 'data
 const apply = Reflect.apply;
 const schedule = window.setTimeout.bind(window);
 const now = performance.now.bind(performance);
-const timeOrigin = performance.timeOrigin;
 
 function queryRecording(): string | null | undefined {
   // DOM nodes share their contents across worlds. A missing bridge leaves the reply empty.
@@ -21,15 +20,10 @@ function queryRecording(): string | null | undefined {
 }
 
 async function waitForRecording(): Promise<string | null> {
-  // Give the worker time to restore consent without holding page startup indefinitely.
-  const enteredAt = now();
-  const deadline = enteredAt + 250;
+  const deadline = now() + 250;
   while (now() < deadline) {
     const generation = queryRecording();
-    if (generation !== undefined) {
-      const enabledAt = Number(generation?.split(':', 1)[0]);
-      return enabledAt <= timeOrigin + enteredAt ? generation : null;
-    }
+    if (generation !== undefined) return generation;
     await new Promise<void>((resolve) => schedule(resolve, 10));
   }
   return null;

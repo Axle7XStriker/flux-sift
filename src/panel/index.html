@@ -13,8 +13,8 @@
         <h1>FluxSift</h1>
         <a href="/privacy.html" target="_blank" rel="noopener noreferrer">Privacy policy</a>
       </header>
-      <button id="record" type="button" aria-describedby="recording-disclosure" disabled>Start recording</button>
-      <p id="recording-disclosure">While recording, FluxSift checks request URLs and inspects response chunks in this tab. It saves metrics on this device.</p>
+      <button id="record" type="button" aria-describedby="recording-disclosure" hidden disabled>Stop recording</button>
+      <p id="recording-disclosure">FluxSift automatically inspects supported ChatGPT requests and response chunks. It saves metrics on this device.</p>
       <p id="status" role="status">Loading recording state…</p>
       <p id="error" role="alert" hidden></p>
 
@@ -28,7 +28,7 @@
         <button id="clear" type="button" disabled>Clear history</button>
       </footer>
       <dialog id="clear-confirmation" aria-labelledby="clear-prompt">
-        <p id="clear-prompt">Stop recording in all tabs and clear all request history?</p>
+        <p id="clear-prompt">Clear all request history and discard in-progress records?</p>
         <form method="dialog">
           <button value="cancel" autofocus>Cancel</button>
           <button value="clear">Clear history</button>

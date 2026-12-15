@@ -12,10 +12,6 @@ function setGeneration(value: typeof generation) {
   if (hadActiveRecording) window.dispatchEvent(new Event(RECORDING_CHANGED_EVENT));
 }
 
-function recordingToken(value: string | null, enabledAt: unknown): string | null {
-  return value && typeof enabledAt === 'number' ? `${enabledAt}:${value}` : null;
-}
-
 window.addEventListener(RECORDING_EVENT, (event) => {
   // Answer the synchronous query before page listeners can see or change it.
   event.stopImmediatePropagation();
@@ -34,7 +30,7 @@ async function refreshRecordingState() {
     } satisfies Message).catch(() => undefined);
     if (requestedAt !== revision) return;
     if (response?.ok && 'generation' in response) {
-      setGeneration(recordingToken(response.generation, response.enabledAt));
+      setGeneration(response.generation);
       return;
     }
     await new Promise<void>((resolve) => setTimeout(resolve, delay));
@@ -46,7 +42,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, acknowledge) => 
   if (sender.id !== chrome.runtime.id || !isRecord(message) || message.type !== 'CAPTURE_STATE' ||
       (message.generation !== null && typeof message.generation !== 'string')) return;
   revision++;
-  setGeneration(recordingToken(message.generation, message.enabledAt));
+  setGeneration(message.generation);
   acknowledge(true);
 });
 

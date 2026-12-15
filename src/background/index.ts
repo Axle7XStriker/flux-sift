@@ -8,7 +8,7 @@ interface TabRecording {
   // Give each enabled recording a distinct identity so old requests cannot join a new recording.
   generation: string | null;
   revocationPending?: boolean;
-  enabledAt?: number;
+  clearedAt?: number;
   // Remember admitted request IDs per document so replayed starts cannot recreate records.
   lastStarted: Record<string, number>;
   // Keep the latest snapshot for each unfinished request across worker restarts.
@@ -33,7 +33,6 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T> {
 
 // Read transient state from Chrome so a newly started worker can resume recording.
 async function readRecordings(): Promise<Recordings> {
-  // Treat a fresh browser session as having no opted-in tabs.
   const { recordings } = await chrome.storage.session.get<{ recordings?: Recordings }>('recordings');
   return recordings ?? {};
 }
@@ -87,9 +86,7 @@ function captureTab(sender: chrome.runtime.MessageSender): number | undefined {
 }
 
 function captureState(recording?: TabRecording): CaptureState {
-  const generation = recording?.generation ?? null;
-  const enabledAt = recording?.enabledAt;
-  return { type: 'CAPTURE_STATE', generation, ...(enabledAt !== undefined && { enabledAt }) };
+  return { type: 'CAPTURE_STATE', generation: recording?.generation ?? null };
 }
 
 async function notifyCapture(tabId: number, state: CaptureState): Promise<boolean> {
@@ -97,17 +94,6 @@ async function notifyCapture(tabId: number, state: CaptureState): Promise<boolea
   if (acknowledged === true) return true;
   const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => undefined);
   return frame === null || Boolean(frame && new URL(frame.url).origin !== 'https://chatgpt.com');
-}
-
-async function confirmRevocations(recordings: Recordings, onlyTabId?: number): Promise<boolean> {
-  const pending = Object.entries(recordings).filter(([tabId, recording]) =>
-    recording.revocationPending && (onlyTabId === undefined || Number(tabId) === onlyTabId));
-  if (!pending.length) return true;
-  await Promise.all(pending.map(async ([tabId, recording]) => {
-    if (await notifyCapture(Number(tabId), captureState())) delete recording.revocationPending;
-  }));
-  await chrome.storage.session.set({ recordings });
-  return pending.every(([, recording]) => !recording.revocationPending);
 }
 
 const revocationError = { ok: false, error: 'Could not confirm recording stopped. Try again.' } as const;
@@ -129,12 +115,16 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
       const { documentId } = sender;
       if (tabId === undefined || !documentId) return { ok: false, error: 'Invalid capture sender' };
       const recordings = await readRecordings();
-      const recording = recordings[tabId];
-      if (recording?.generation && recording.documentId !== documentId) {
-        // A successful state read can recover a navigation whose storage update failed.
+      let recording = recordings[tabId];
+      if (!recording || (recording.generation && recording.documentId !== documentId)) {
         const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
         if (frame?.documentId !== documentId) return { ok: true, ...captureState() };
-        scopeRecordingToDocument(recording, documentId);
+        if (recording) {
+          scopeRecordingToDocument(recording, documentId);
+        } else {
+          recording = { documentId, generation: crypto.randomUUID(), lastStarted: {}, active: {} };
+          recordings[tabId] = recording;
+        }
         await chrome.storage.session.set({ recordings });
       }
       return { ok: true, ...captureState(recording) };
@@ -149,10 +139,8 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
 
       // Load the current recording state inside the queue before making a decision.
       const recordings = await readRecordings();
-      // Require the sender’s tab to have opted in before retaining metadata.
       const recording = recordings[tabId];
-      if (!recording?.generation || (recording.documentId && recording.documentId !== documentId)) return ok;
-
+      if (!recording?.generation || recording.documentId !== documentId) return ok;
 
       // Use the sanitized snapshot produced by runtime validation.
       const { payload: snapshot } = message;
@@ -164,9 +152,8 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
       const previous = recording.active[key];
 
       if (snapshot.phase === 'pending') {
-        // A delayed start belongs to the recording that was enabled when the bridge saw it.
-        if (message.publishedAt !== undefined && recording.enabledAt !== undefined &&
-            message.publishedAt < recording.enabledAt) return ok;
+        if (message.publishedAt !== undefined && recording.clearedAt !== undefined &&
+            message.publishedAt < recording.clearedAt) return ok;
         // The capture hook assigns increasing request IDs within each document.
         const serial = Number(snapshot.id.slice(1));
         if (snapshot.seq !== 1 || serial <= (recording.lastStarted[documentId] ?? 0)) return ok;
@@ -201,26 +188,20 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
       return ok;
     }
 
-    case 'SET_CAPTURING': {
-      // Load the current recording state inside the queue before making a decision.
+    case 'STOP_CAPTURING': {
       const recordings = await readRecordings();
-      const current = recordings[message.tabId];
-      if (current?.revocationPending && !await confirmRevocations(recordings, message.tabId)) return revocationError;
-      if (Boolean(current?.generation) === message.enabled) return ok;
-      const generation = message.enabled ? crypto.randomUUID() : null;
-      recordings[message.tabId] = {
-        ...current,
-        generation,
-        enabledAt: performance.timeOrigin + performance.now(),
-        lastStarted: current?.lastStarted ?? {},
-        active: {},
-        ...(!message.enabled && { revocationPending: true }),
-      };
-      await chrome.storage.session.set({ recordings });
-      if (!message.enabled) return await confirmRevocations(recordings, message.tabId) ? ok : revocationError;
-      if (!await notifyCapture(message.tabId, captureState(recordings[message.tabId]))) {
-        return { ok: false, error: 'Could not confirm recording started. Reload the ChatGPT tab.' };
+      const recording = recordings[message.tabId];
+      if (!recording) return ok;
+      if (recording.generation) {
+        recording.generation = null;
+        recording.active = {};
+        recording.revocationPending = true;
+        await chrome.storage.session.set({ recordings });
       }
+      if (!recording.revocationPending) return ok;
+      if (!await notifyCapture(message.tabId, captureState())) return revocationError;
+      delete recording.revocationPending;
+      await chrome.storage.session.set({ recordings });
       return ok;
     }
 
@@ -242,19 +223,15 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
     }
 
     case 'CLEAR_HISTORY': {
-      // Load the current recording state inside the queue before making a decision.
       const recordings = await readRecordings();
-      // Invalidate every tab before deleting history so late events cannot repopulate it.
+      const clearedAt = performance.timeOrigin + performance.now();
       for (const recording of Object.values(recordings)) {
-        if (recording.generation) recording.revocationPending = true;
-        recording.generation = null;
         recording.active = {};
+        recording.clearedAt = clearedAt;
       }
-      // Keep request serials for open documents to reject replayed starts after re-enabling.
       await chrome.storage.session.set({ recordings });
-      const stopped = await confirmRevocations(recordings);
       await chrome.storage.local.remove('history');
-      return stopped ? ok : revocationError;
+      return ok;
     }
 
     case 'EXPORT_HISTORY':
@@ -277,10 +254,8 @@ function parseMessage(value: unknown): Message | undefined {
       }
       return;
     }
-    case 'SET_CAPTURING':
-      if (isTabId(value.tabId) && typeof value.enabled === 'boolean') {
-        return { type: value.type, tabId: value.tabId, enabled: value.enabled };
-      }
+    case 'STOP_CAPTURING':
+      if (isTabId(value.tabId)) return { type: value.type, tabId: value.tabId };
       return;
     case 'GET_SNAPSHOT':
       if (isTabId(value.tabId)) return { type: value.type, tabId: value.tabId };
