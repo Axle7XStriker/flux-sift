@@ -18,7 +18,6 @@ function storageArea() {
 test('keeps requests scoped to the current document and clears only finalized history', async () => {
   // Model history that outlives the worker independently of its session state.
   const local = storageArea();
-  // Model active requests that survive worker suspension.
   const session = storageArea();
   // Capture Chrome’s actual dispatch entry point so tests cover validation and replies.
   const addListener = vi.fn<(listener: Parameters<typeof chrome.runtime.onMessage.addListener>[0]) => void>();

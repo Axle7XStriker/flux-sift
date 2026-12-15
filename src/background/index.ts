@@ -54,12 +54,10 @@ function parseStoredRequest(entry: unknown): RequestRecord | undefined {
   return { tabId, documentId, snapshot };
 }
 
-// Distinguish identical page-local request IDs across tabs and documents.
 function requestKey({ tabId, documentId, snapshot }: RequestRecord): string {
   return JSON.stringify([tabId, documentId, snapshot.id]);
 }
 
-// Reject invalid tab scopes before they can address request state.
 function isTabId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
@@ -201,7 +199,6 @@ chrome.runtime.onMessage.addListener((value: unknown, sender, sendResponse) => {
     return;
   }
 
-  // Restrict history and panel commands to extension pages.
   if (message.type !== 'CAPTURE_SNAPSHOT' &&
       (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL('/')))) {
     sendResponse({ ok: false, error: 'Invalid control sender' } satisfies WorkerResponse);

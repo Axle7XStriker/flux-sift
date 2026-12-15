@@ -64,7 +64,6 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     // Navigate an extension-enabled tab to the controlled provider origin.
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto('https://chatgpt.com/');
-    // Target the ChatGPT tab so the worker associates the metrics with the real bridge sender.
     const tabId = await worker.evaluate(async () => {
       // Resolve the capture tab while it is still the active browser tab.
       const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -72,7 +71,6 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     });
     if (tabId === undefined) throw new Error('Missing capture tab');
 
-    // Run history commands from a trusted extension document.
     const controls = await context.newPage();
     await controls.goto(new URL('/src/panel/index.html', worker.url()).href);
     await page.bringToFront();
@@ -87,7 +85,9 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     await policy.close();
     await page.bringToFront();
     await expect(controls.getByRole('button', { name: /start recording|stop recording/i })).toHaveCount(0);
-    await expect(controls.getByText(/FluxSift saves how many seconds the reply took/)).toBeVisible();
+    await expect(controls.getByText(/in milliseconds.*even while the popup is closed/)).toBeVisible();
+    const clear = controls.getByRole('button', { name: 'Clear history' });
+    await expect(clear).toBeDisabled();
 
     // Fail the first archive write to exercise retry across the real bridge and worker.
     await worker.evaluate(() => {
@@ -272,7 +272,6 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     await expect(controls.getByRole('heading', { name: 'r2 · cancelled' })).toBeVisible();
     await expect(controls.getByText('First SSE event')).toBeVisible();
 
-    // A non-provider tab still displays global history.
     await controls.bringToFront();
     await expect(controls.getByRole('status')).toHaveText('Open ChatGPT to see live request metrics.');
     await expect(controls.getByRole('heading', { name: 'r2 · cancelled' })).toBeVisible();
@@ -333,7 +332,6 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
       const response = await send({ type: 'EXPORT_HISTORY' });
       return 'history' in response ? response.history.length : 0;
     }).toBe(5);
-    const clear = controls.getByRole('button', { name: 'Clear history' });
     const confirmation = controls.getByRole('dialog');
     await clear.click();
     await confirmation.getByRole('button', { name: 'Cancel' }).click();
@@ -349,6 +347,7 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     await clear.click();
     await confirmation.getByRole('button', { name: 'Clear history' }).click();
     await expect(controls.getByRole('button', { name: 'Export JSON' })).toBeDisabled();
+    await expect(clear).toBeDisabled();
     expect(await send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
       ok: true, active: [{ snapshot: { phase: 'headers' } }], history: [],
     });

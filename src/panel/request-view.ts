@@ -14,7 +14,6 @@ interface RequestView {
   history: RequestRecord[];
 }
 
-// Keep page-local IDs distinct across documents and tabs.
 function requestKey({ tabId, documentId, snapshot }: RequestRecord): string {
   return JSON.stringify([tabId, documentId, snapshot.id]);
 }

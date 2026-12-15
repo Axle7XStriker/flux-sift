@@ -27,8 +27,6 @@ const empty = element('empty', HTMLParagraphElement);
 const panelWindow = chrome.windows.getCurrent();
 // Track available data to keep export and clear controls consistent during commands.
 let hasHistory = false;
-// Enable clearing once the worker has reported its state.
-let hasSnapshot = false;
 // Serialize UI commands so a second click cannot race an outstanding worker operation.
 let commandPending = false;
 // Coalesce notifications that arrive while the panel is reading a snapshot.
@@ -42,8 +40,7 @@ let errorSource: 'refresh' | 'command' | undefined;
 
 // Update enablement when a snapshot arrives or a command starts or finishes.
 function updateControls() {
-  exportButton.disabled = commandPending || !hasHistory;
-  clear.disabled = commandPending || !hasSnapshot;
+  exportButton.disabled = clear.disabled = commandPending || !hasHistory;
 }
 
 // Make browser and worker errors visible without replacing request details.
@@ -84,7 +81,6 @@ async function refreshSnapshots() {
       if (revision !== tabRevision) continue;
       const supported = isChatGPT(tab.url);
       hasHistory = snapshot.history.length > 0;
-      hasSnapshot = true;
       status.textContent = supported ? '' : 'Open ChatGPT to see live request metrics.';
       renderRequests({ requests, details, empty, active: supported ? snapshot.active : [], history: snapshot.history });
       if (errorSource === 'refresh') error.hidden = true;

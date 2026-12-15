@@ -6,7 +6,6 @@ type PanelMessage = Exclude<Message, { type: 'CAPTURE_SNAPSHOT' }>;
 // Keep the panel's application state tied to the worker's snapshot contract.
 export type PanelSnapshot = Extract<WorkerResponse, { active: unknown }>;
 
-// Use Chrome runtime messaging as the sole source of request metrics.
 export async function send(message: PanelMessage) {
   // Surface worker or delivery errors through the same UI error path.
   const response: WorkerResponse | undefined = await chrome.runtime.sendMessage(message);
@@ -15,7 +14,6 @@ export async function send(message: PanelMessage) {
   return response;
 }
 
-// Load global history alongside the current tab's active requests.
 export async function getSnapshot(tabId: number): Promise<PanelSnapshot> {
   // Ensure a command acknowledgement cannot be rendered as application state.
   const response = await send({ type: 'GET_SNAPSHOT', tabId });

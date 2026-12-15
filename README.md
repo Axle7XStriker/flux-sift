@@ -36,9 +36,9 @@ See [Chrome's unpacked extension guide](https://developer.chrome.com/docs/extens
 
 ## View request metrics
 
-FluxSift saves how many seconds the reply took and whether it finished. It does not save what you typed or what ChatGPT wrote back. FluxSift never sends that text outside the page.
+FluxSift automatically saves how long a ChatGPT reply took in milliseconds and whether it finished, even while the popup is closed. It does not save what you typed or what ChatGPT wrote back. FluxSift never sends that text outside the page.
 
-1. Send a message in a `chatgpt.com` tab. FluxSift measures supported requests automatically, even while the toolbar popup is closed.
+1. Send a message in a `chatgpt.com` tab.
 2. Click the FluxSift toolbar icon and select a row under **Requests**. The popup shows in-progress requests for the active tab and completed requests from all tabs.
 3. Click **Export JSON** to download completed requests as `flux-sift-history.json`. Click **Clear history** and confirm to delete completed requests. In-progress requests can still finish and appear in history.
 
