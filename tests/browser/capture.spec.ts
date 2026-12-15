@@ -64,7 +64,7 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     // Navigate an extension-enabled tab to the controlled provider origin.
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto('https://chatgpt.com/');
-    // Target the ChatGPT tab so the worker associates the recording with the real bridge sender.
+    // Target the ChatGPT tab so the worker associates the metrics with the real bridge sender.
     const tabId = await worker.evaluate(async () => {
       // Resolve the capture tab while it is still the active browser tab.
       const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -72,7 +72,7 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     });
     if (tabId === undefined) throw new Error('Missing capture tab');
 
-    // Run recording and history commands from a trusted extension document.
+    // Run history commands from a trusted extension document.
     const controls = await context.newPage();
     await controls.goto(new URL('/src/panel/index.html', worker.url()).href);
     await page.bringToFront();
@@ -80,33 +80,14 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     // Exercise the packaged worker through Chrome messaging, as an extension client would.
     const send = (message: Message) =>
       controls.evaluate((command): Promise<WorkerResponse> => chrome.runtime.sendMessage(command), message);
-    await expect(controls.getByRole('status')).toHaveText('Recording · ChatGPT');
-    const requestWhileOff = () => page.evaluate(async () => {
-      const snapshots: unknown[] = [];
-      const observe = (event: Event) => {
-        if (event instanceof CustomEvent) snapshots.push(event.detail);
-      };
-      window.addEventListener('flux-sift:capture:v1', observe);
-      try {
-        const response = await fetch('/backend-api/f/conversation', { method: 'POST' });
-        const chunks: Uint8Array[] = [];
-        for await (const chunk of response.body!) chunks.push(chunk);
-        return { snapshots, bytes: chunks.reduce((sum, chunk) => sum + chunk.length, 0) };
-      } finally {
-        window.removeEventListener('flux-sift:capture:v1', observe);
-      }
-    });
-    const offResult = { snapshots: [], bytes: Buffer.byteLength(payload) };
     const policyOpened = context.waitForEvent('page');
     await controls.getByRole('link', { name: 'Privacy policy' }).click();
     const policy = await policyOpened;
     await expect(policy.getByRole('heading', { name: 'FluxSift privacy policy' })).toBeVisible();
     await policy.close();
     await page.bringToFront();
-    await expect(controls.getByRole('button', { name: 'Start recording' })).toHaveCount(0);
-    const stop = controls.getByRole('button', { name: 'Stop recording' });
-    await expect(stop).toBeEnabled();
-    await expect(stop).toHaveAccessibleDescription(/automatically inspects supported ChatGPT requests/);
+    await expect(controls.getByRole('button', { name: /start recording|stop recording/i })).toHaveCount(0);
+    await expect(controls.getByText(/FluxSift saves how many seconds the reply took/)).toBeVisible();
 
     // Fail the first archive write to exercise retry across the real bridge and worker.
     await worker.evaluate(() => {
@@ -283,7 +264,7 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     expect(JSON.stringify(exported)).not.toContain('browser-fixture');
 
     // Inspect a specific completed request and download the same history through the panel.
-    const list = controls.getByLabel('Requests');
+    const list = controls.getByRole('listbox', { name: 'Requests' });
     await expect(list.locator('option')).toHaveCount(4);
     // Select by the full option value to exercise the panel's request lookup.
     const cancelled = list.locator('option').filter({ hasText: 'r2 · cancelled' });
@@ -291,13 +272,11 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     await expect(controls.getByRole('heading', { name: 'r2 · cancelled' })).toBeVisible();
     await expect(controls.getByText('First SSE event')).toBeVisible();
 
-    // A non-provider tab disables recording controls while preserving global history.
+    // A non-provider tab still displays global history.
     await controls.bringToFront();
-    await expect(controls.getByRole('status')).toHaveText('Open ChatGPT to record requests.');
-    await expect(stop).toBeHidden();
+    await expect(controls.getByRole('status')).toHaveText('Open ChatGPT to see live request metrics.');
     await expect(controls.getByRole('heading', { name: 'r2 · cancelled' })).toBeVisible();
     await page.bringToFront();
-    await expect(controls.getByRole('status')).toHaveText('Recording · ChatGPT');
 
     // Compare the JSON downloaded from the panel to the worker's export.
     const downloaded = controls.waitForEvent('download');
@@ -312,7 +291,7 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     // Leave an SSE response unread so only navigation can retire its active record.
     await page.evaluate(async () => { await fetch('/backend-api/f/conversation', { method: 'POST' }); });
     await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
-      capturing: true, active: [{ snapshot: { id: 'r5', phase: 'headers' } }],
+      active: [{ snapshot: { id: 'r5', phase: 'headers' } }],
     });
     // Switching tabs temporarily hides active requests without losing the chosen one.
     const active = list.locator('option').filter({ hasText: 'r5 · headers' });
@@ -326,7 +305,7 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
       await devtools.send('ServiceWorker.enable');
       await devtools.send('ServiceWorker.stopAllWorkers');
       await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
-        ...exported, capturing: true, active: [{ snapshot: { id: 'r5', phase: 'headers' } }],
+        ...exported, active: [{ snapshot: { id: 'r5', phase: 'headers' } }],
       });
       await expect.poll(async () => {
         const currentWorker = context.serviceWorkers().find((entry) => entry.url() === worker.url());
@@ -337,14 +316,14 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     }
     await page.reload();
     await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
-      ...exported, capturing: true, active: [],
+      ...exported, active: [],
     });
     const currentWorker = context.serviceWorkers().find((entry) => entry.url() === worker.url());
     await currentWorker?.evaluate(() => {
       const get = chrome.storage.session.get.bind(chrome.storage.session);
       chrome.storage.session.get = (...args: Parameters<typeof get>) => {
         chrome.storage.session.get = get;
-        return Promise.reject(new Error('Injected recording-state read failure'));
+        return Promise.reject(new Error('Injected request-state read failure'));
       };
     });
     await page.goto('https://chatgpt.com/?early');
@@ -360,18 +339,28 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     await confirmation.getByRole('button', { name: 'Cancel' }).click();
     await expect(confirmation).toBeHidden();
     await expect(controls.getByRole('button', { name: 'Export JSON' })).toBeEnabled();
+    await page.evaluate(async () => {
+      const response = await fetch('/backend-api/f/conversation', { method: 'POST' });
+      Reflect.set(window, 'pendingReply', response);
+    });
+    await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
+      active: [{ snapshot: { phase: 'headers' } }],
+    });
     await clear.click();
     await confirmation.getByRole('button', { name: 'Clear history' }).click();
-    await expect(controls.getByText('No recorded requests.')).toBeVisible();
-    expect(await send({ type: 'GET_SNAPSHOT', tabId })).toEqual({
-      ok: true, capturing: true, active: [], history: [],
+    await expect(controls.getByRole('button', { name: 'Export JSON' })).toBeDisabled();
+    expect(await send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
+      ok: true, active: [{ snapshot: { phase: 'headers' } }], history: [],
     });
-    await stop.click();
-    await expect(stop).toBeHidden();
-    await expect(controls.getByRole('status')).toContainText('Recording off');
-    expect(await requestWhileOff()).toEqual(offResult);
-    await page.reload();
-    expect(await requestWhileOff()).toEqual(offResult);
+    await page.evaluate(async () => {
+      const response: Response = Reflect.get(window, 'pendingReply');
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('Missing response body');
+      while (!(await reader.read()).done) {}
+    });
+    await expect.poll(() => send({ type: 'GET_SNAPSHOT', tabId })).toMatchObject({
+      active: [], history: [{ snapshot: { phase: 'complete' } }],
+    });
     // Commit a non-provider document while an image blocks the load event.
     await context.route('https://example.com/', (route) => route.fulfill({
       contentType: 'text/html',
@@ -379,15 +368,14 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     }));
     await context.route('https://example.com/pending.png', () => new Promise(() => {}));
     await page.goto('https://example.com/', { waitUntil: 'domcontentloaded' });
-    await expect(controls.getByRole('status')).toHaveText('Open ChatGPT to record requests.');
-    await expect(stop).toBeHidden();
+    await expect(controls.getByRole('status')).toHaveText('Open ChatGPT to see live request metrics.');
     const fresh = await context.newPage();
     await fresh.goto('https://chatgpt.com/?early');
     expect(await fresh.evaluate(() => Reflect.get(window, 'earlyResponse'))).toBe(payload);
     await expect.poll(async () => {
       const response = await send({ type: 'EXPORT_HISTORY' });
       return 'history' in response ? response.history.map((entry) => entry.snapshot.phase) : [];
-    }).toEqual(['complete']);
+    }).toEqual(['complete', 'complete']);
   } finally {
     await context.close();
   }
@@ -412,10 +400,6 @@ test('the panel recovers from storage errors and preserves history browsing', as
     await page.goto('https://chatgpt.com/');
     await panel.goto(new URL('/src/panel/index.html', worker.url()).href);
     await page.bringToFront();
-    // Keep the Stop assertion available throughout storage failure and recovery.
-    const stop = panel.getByRole('button', { name: 'Stop recording' });
-    await expect(stop).toBeEnabled();
-
     await worker.evaluate(async () => {
       // Seed a list long enough to scroll and use repeated page-local request IDs.
       const history = Array.from({ length: 100 }, (_, index) => ({
@@ -429,15 +413,18 @@ test('the panel recovers from storage errors and preserves history browsing', as
           },
         },
       }));
-      // Seed an incomplete persisted entry to exercise the worker's read boundary.
-      const { recordings } = await chrome.storage.session.get('recordings');
-      for (const [id, recording] of Object.entries(recordings)) {
-        Object.assign(recording.active, {
-          invalid: { tabId: Number(id), documentId: 'current', generation: recording.generation,
-            snapshot: { id: 'r2', phase: 'headers' } },
-        });
-      }
-      await chrome.storage.session.set({ recordings });
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id === undefined) throw new Error('Missing capture tab');
+      const frame = await chrome.webNavigation.getFrame({ tabId: tab.id, frameId: 0 });
+      if (!frame) throw new Error('Missing capture document');
+      await chrome.storage.session.set({
+        requestsByTab: {
+          [tab.id]: {
+            documentId: frame.documentId, lastStarted: 2,
+            active: { invalid: { tabId: tab.id, documentId: frame.documentId, snapshot: { id: 'r2', phase: 'headers' } } },
+          },
+        },
+      });
       await chrome.storage.local.set({ history });
     });
 
@@ -446,7 +433,6 @@ test('the panel recovers from storage errors and preserves history browsing', as
     await expect(list.locator('option')).toHaveCount(100);
     await expect(list.locator('option').first()).toContainText('Doc doc-0');
     await expect(list.locator('option').nth(1)).toContainText('Doc doc-1');
-    await expect(stop).toBeEnabled();
 
     const waiting = panel.getByText('Waiting 60 ms', { exact: true });
     const streaming = panel.getByText('Streaming 100 ms', { exact: true });
@@ -487,7 +473,6 @@ test('the panel recovers from storage errors and preserves history browsing', as
       await chrome.storage.local.set({ history: history.slice(0, 99) });
     });
     await expect(panel.getByRole('alert')).toHaveText('Storage operation failed');
-    await expect(stop).toBeEnabled();
 
     await worker.evaluate(async () => {
       // Change history again so the panel can recover through its normal refresh.
@@ -497,7 +482,6 @@ test('the panel recovers from storage errors and preserves history browsing', as
     await expect(list.locator('option')).toHaveCount(98);
     await expect(panel.getByRole('alert')).toBeHidden();
     await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(scrollTop - 100);
-    await expect(stop).toBeEnabled();
   } finally {
     await context.close();
   }

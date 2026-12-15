@@ -3,7 +3,6 @@ import type { RequestCapture } from './request-capture';
 // Detect Response operations that consume or replace a body outside the tracked stream reads.
 export function installResponseBodyHooks(
   captureByStream: WeakMap<ReadableStream<unknown>, RequestCapture>,
-  recordingGeneration: () => string | null,
 ): void {
   // Wrap methods here so Response instances retain their identity and native internal slots.
   const responseProto = Response.prototype;
@@ -12,7 +11,6 @@ export function installResponseBodyHooks(
 
   // Let the application clone the response and stop measuring that body.
   responseProto.clone = function (...args) {
-    if (recordingGeneration() === null) return clone.apply(this, args);
     // Identify the original body before cloning can replace it.
     const body = this.body;
     // Only tracked bodies need attribution to the outer clone operation.
@@ -36,7 +34,6 @@ export function installResponseBodyHooks(
   function wrapBodyMethod<R>(native: (this: Response) => Promise<R>) {
     // Delegate a whole-body read to its native method.
     return function (this: Response, ...args: []) {
-      if (recordingGeneration() === null) return native.apply(this, args);
       // Capture status belongs to the body the app is about to consume.
       const state = this.body && captureByStream.get(this.body);
       // A repeat read of a used body cannot take ownership from the active reader.

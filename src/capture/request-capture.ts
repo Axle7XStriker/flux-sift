@@ -28,13 +28,9 @@ export class RequestCapture {
   // Competing completion paths must emit only one final snapshot.
   private finished = false;
   get finalized(): boolean {
-    this.releaseIfInactive();
     return this.finished;
   }
 
-  releaseIfInactive(): void {
-    if (!this.finished && !this.isRecording()) this.release();
-  }
   // A pending read can reach EOF before its cancellation promise settles.
   cancellationPending = false;
   // Release the request signal's reference to this capture when it finishes.
@@ -52,7 +48,6 @@ export class RequestCapture {
     private readonly route: string,
     marker: string,
     private readonly emit: (snapshot: CaptureSnapshot) => void,
-    private readonly isRecording: () => boolean,
   ) {
     this.framer = new SseFramer(marker, () => {
       this.metrics.firstEventMs = this.elapsed();
@@ -115,7 +110,6 @@ export class RequestCapture {
 
   // Publish an independent snapshot so later reads cannot change previously emitted metrics.
   publish(phase: CaptureSnapshot['phase'], reason: CaptureSnapshot['reason'] = null): void {
-    if (!this.isRecording()) return;
     this.emit({
       id: this.id,
       seq: ++this.seq,

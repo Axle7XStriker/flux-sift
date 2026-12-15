@@ -1,24 +1,14 @@
-import type { CaptureState, Message, RequestRecord, WorkerResponse } from '../shared/messages';
+import type { Message, RequestRecord, WorkerResponse } from '../shared/messages';
 import { isProgressPhase, isRecord, parseCaptureSnapshot } from '../shared/schema';
 
-// Group each tab’s recording controls and request state for session storage.
-interface TabRecording {
-  // Reject messages from a document after its tab commits another navigation.
-  documentId?: string;
-  // Give each enabled recording a distinct identity so old requests cannot join a new recording.
-  generation: string | null;
-  revocationPending?: boolean;
-  clearedAt?: number;
-  // Remember admitted request IDs per document so replayed starts cannot recreate records.
-  lastStarted: Record<string, number>;
-  // Keep the latest snapshot for each unfinished request across worker restarts.
+interface TabRequests {
+  documentId: string;
+  lastStarted: number;
   active: Record<string, RequestRecord>;
 }
 
-// Keep recording controls and in-flight requests isolated by tab.
-type Recordings = Record<string, TabRecording>;
+type RequestsByTab = Record<string, TabRequests>;
 
-// Bound persistent storage even when recording stays on for long sessions.
 const historyLimit = 200;
 // Share one queue across capture and control commands so they see consistent storage state.
 let queue: Promise<unknown> = Promise.resolve();
@@ -31,10 +21,9 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
-// Read transient state from Chrome so a newly started worker can resume recording.
-async function readRecordings(): Promise<Recordings> {
-  const { recordings } = await chrome.storage.session.get<{ recordings?: Recordings }>('recordings');
-  return recordings ?? {};
+async function readRequests(): Promise<RequestsByTab> {
+  const { requestsByTab } = await chrome.storage.session.get<{ requestsByTab?: RequestsByTab }>('requestsByTab');
+  return requestsByTab ?? {};
 }
 
 // Read the durable history used by the snapshot and export commands.
@@ -58,20 +47,19 @@ async function readHistory(): Promise<RequestRecord[]> {
 function parseStoredRequest(entry: unknown): RequestRecord | undefined {
   if (!isRecord(entry)) return;
   // Read only the identity and snapshot fields the worker owns.
-  const { tabId, documentId, generation } = entry;
+  const { tabId, documentId } = entry;
   // Reuse capture validation to reject incomplete or obsolete metrics.
   const snapshot = parseCaptureSnapshot(entry.snapshot);
-  if (!isTabId(tabId) || typeof documentId !== 'string' || !documentId ||
-      typeof generation !== 'string' || !generation || !snapshot) return;
-  return { tabId, documentId, generation, snapshot };
+  if (!isTabId(tabId) || typeof documentId !== 'string' || !documentId || !snapshot) return;
+  return { tabId, documentId, snapshot };
 }
 
-// Distinguish identical page-local request IDs across tabs, documents, and recording generations.
-function requestKey({ tabId, documentId, generation, snapshot }: RequestRecord): string {
-  return JSON.stringify([tabId, documentId, generation, snapshot.id]);
+// Distinguish identical page-local request IDs across tabs and documents.
+function requestKey({ tabId, documentId, snapshot }: RequestRecord): string {
+  return JSON.stringify([tabId, documentId, snapshot.id]);
 }
 
-// Reject invalid tab scopes before they can address recording state.
+// Reject invalid tab scopes before they can address request state.
 function isTabId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
@@ -85,50 +73,8 @@ function captureTab(sender: chrome.runtime.MessageSender): number | undefined {
       isTabId(tab?.id) && documentId && sender.frameId === 0) return tab.id;
 }
 
-function captureState(recording?: TabRecording): CaptureState {
-  return { type: 'CAPTURE_STATE', generation: recording?.generation ?? null };
-}
-
-async function notifyCapture(tabId: number, state: CaptureState): Promise<boolean> {
-  const acknowledged: unknown = await chrome.tabs.sendMessage(tabId, state, { frameId: 0 }).catch(() => false);
-  if (acknowledged === true) return true;
-  const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => undefined);
-  return frame === null || Boolean(frame && new URL(frame.url).origin !== 'https://chatgpt.com');
-}
-
-const revocationError = { ok: false, error: 'Could not confirm recording stopped. Try again.' } as const;
-
-function scopeRecordingToDocument(recording: TabRecording, documentId: string): void {
-  recording.documentId = documentId;
-  recording.active = Object.fromEntries(
-    Object.entries(recording.active).filter(([, record]) => record.documentId === documentId),
-  );
-  const lastStarted = recording.lastStarted[documentId];
-  recording.lastStarted = lastStarted === undefined ? {} : { [documentId]: lastStarted };
-}
-
-// Apply a validated command against the worker-owned recording and history state.
 async function handleMessage(message: Message, sender: chrome.runtime.MessageSender): Promise<WorkerResponse> {
   switch (message.type) {
-    case 'GET_CAPTURE_STATE': {
-      const tabId = captureTab(sender);
-      const { documentId } = sender;
-      if (tabId === undefined || !documentId) return { ok: false, error: 'Invalid capture sender' };
-      const recordings = await readRecordings();
-      let recording = recordings[tabId];
-      if (!recording || (recording.generation && recording.documentId !== documentId)) {
-        const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
-        if (frame?.documentId !== documentId) return { ok: true, ...captureState() };
-        if (recording) {
-          scopeRecordingToDocument(recording, documentId);
-        } else {
-          recording = { documentId, generation: crypto.randomUUID(), lastStarted: {}, active: {} };
-          recordings[tabId] = recording;
-        }
-        await chrome.storage.session.set({ recordings });
-      }
-      return { ok: true, ...captureState(recording) };
-    }
     case 'CAPTURE_SNAPSHOT': {
       // Use Chrome’s sender identity to scope capture events independently of the page payload.
       const tabId = captureTab(sender);
@@ -137,32 +83,33 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
         return { ok: false, error: 'Invalid capture sender' };
       }
 
-      // Load the current recording state inside the queue before making a decision.
-      const recordings = await readRecordings();
-      const recording = recordings[tabId];
-      if (!recording?.generation || recording.documentId !== documentId) return ok;
-
-      // Use the sanitized snapshot produced by runtime validation.
+      const requestsByTab = await readRequests();
       const { payload: snapshot } = message;
-      // Attach worker-owned identity to the metadata before it enters storage.
-      const record = { tabId, documentId, generation: recording.generation, snapshot };
+      let tabRequests = requestsByTab[tabId];
+      if (tabRequests?.documentId !== documentId) {
+        if (snapshot.phase !== 'pending' || snapshot.seq !== 1) return ok;
+        const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+        if (frame?.documentId !== documentId) return ok;
+        tabRequests = { documentId, lastStarted: 0, active: {} };
+        requestsByTab[tabId] = tabRequests;
+      }
+
+      const record = { tabId, documentId, snapshot };
       // Address the same request on every snapshot and when moving it into history.
       const key = requestKey(record);
       // Require prior admission and compare sequence numbers before accepting updates.
-      const previous = recording.active[key];
+      const previous = tabRequests.active[key];
 
       if (snapshot.phase === 'pending') {
-        if (message.publishedAt !== undefined && recording.clearedAt !== undefined &&
-            message.publishedAt < recording.clearedAt) return ok;
         // The capture hook assigns increasing request IDs within each document.
         const serial = Number(snapshot.id.slice(1));
-        if (snapshot.seq !== 1 || serial <= (recording.lastStarted[documentId] ?? 0)) return ok;
-        recording.lastStarted[documentId] = serial;
-        recording.active[key] = record;
+        if (snapshot.seq !== 1 || serial <= tabRequests.lastStarted) return ok;
+        tabRequests.lastStarted = serial;
+        tabRequests.active[key] = record;
       } else {
         if (!previous || snapshot.seq <= previous.snapshot.seq) return ok;
         if (isProgressPhase(snapshot.phase)) {
-          recording.active[key] = record;
+          tabRequests.active[key] = record;
         } else {
           // Check durable history so a retried final snapshot is archived only once.
           const history = await readHistory();
@@ -171,65 +118,52 @@ async function handleMessage(message: Message, sender: chrome.runtime.MessageSen
             const evicted = history.length === historyLimit ? history.at(-1) : undefined;
             if (evicted) {
               // Discard any stale session copy before evicting the durable evidence that it finished.
-              const active = recordings[evicted.tabId]?.active;
+              const active = requestsByTab[evicted.tabId]?.active;
               const evictedKey = requestKey(evicted);
               if (active && Object.hasOwn(active, evictedKey)) {
                 delete active[evictedKey];
-                await chrome.storage.session.set({ recordings });
+                await chrome.storage.session.set({ requestsByTab });
               }
             }
             await chrome.storage.local.set({ history: [record, ...history].slice(0, historyLimit) });
           }
-          delete recording.active[key];
+          delete tabRequests.active[key];
         }
       }
 
-      await chrome.storage.session.set({ recordings });
-      return ok;
-    }
-
-    case 'STOP_CAPTURING': {
-      const recordings = await readRecordings();
-      const recording = recordings[message.tabId];
-      if (!recording) return ok;
-      if (recording.generation) {
-        recording.generation = null;
-        recording.active = {};
-        recording.revocationPending = true;
-        await chrome.storage.session.set({ recordings });
-      }
-      if (!recording.revocationPending) return ok;
-      if (!await notifyCapture(message.tabId, captureState())) return revocationError;
-      delete recording.revocationPending;
-      await chrome.storage.session.set({ recordings });
+      await chrome.storage.session.set({ requestsByTab });
       return ok;
     }
 
     case 'GET_SNAPSHOT': {
       // Report live state for the requested tab and persistent history across all tabs.
-      const recording = (await readRecordings())[message.tabId];
+      const tabRequests = (await readRequests())[message.tabId];
       // Use durable history as the source of truth for finalized requests.
       const history = await readHistory();
       // Hide active entries whose final snapshot was committed before an interrupted session write.
       const archived = new Set(history.map(requestKey));
       // Return only requests still in progress for this tab.
-      const active = Object.values(recording?.active ?? {}).flatMap((entry) => {
-        // Skip malformed session entries without losing the tab's recording state.
+      const active = Object.values(tabRequests?.active ?? {}).flatMap((entry) => {
         const record = parseStoredRequest(entry);
-        return record && record.tabId === message.tabId && record.generation === recording?.generation &&
+        return record && record.tabId === message.tabId && record.documentId === tabRequests?.documentId &&
           isProgressPhase(record.snapshot.phase) && !archived.has(requestKey(record)) ? [record] : [];
       });
-      return { ok: true, capturing: Boolean(recording?.generation || recording?.revocationPending), active, history };
+      return { ok: true, active, history };
     }
 
     case 'CLEAR_HISTORY': {
-      const recordings = await readRecordings();
-      const clearedAt = performance.timeOrigin + performance.now();
-      for (const recording of Object.values(recordings)) {
-        recording.active = {};
-        recording.clearedAt = clearedAt;
+      const history = await readHistory();
+      const requestsByTab = await readRequests();
+      let removedDuplicate = false;
+      for (const record of history) {
+        const active = requestsByTab[record.tabId]?.active;
+        const key = requestKey(record);
+        if (active && Object.hasOwn(active, key)) {
+          delete active[key];
+          removedDuplicate = true;
+        }
       }
-      await chrome.storage.session.set({ recordings });
+      if (removedDuplicate) await chrome.storage.session.set({ requestsByTab });
       await chrome.storage.local.remove('history');
       return ok;
     }
@@ -247,22 +181,13 @@ function parseMessage(value: unknown): Message | undefined {
       // Accept only allowlisted capture fields, even when a caller bypasses the bridge.
       const payload = parseCaptureSnapshot(value.payload);
       if (!payload) return;
-      const { publishedAt } = value;
-      if (publishedAt === undefined) return { type: value.type, payload };
-      if (payload.phase === 'pending' && typeof publishedAt === 'number' && Number.isFinite(publishedAt) && publishedAt >= 0) {
-        return { type: value.type, payload, publishedAt };
-      }
-      return;
+      return { type: value.type, payload };
     }
-    case 'STOP_CAPTURING':
-      if (isTabId(value.tabId)) return { type: value.type, tabId: value.tabId };
-      return;
     case 'GET_SNAPSHOT':
       if (isTabId(value.tabId)) return { type: value.type, tabId: value.tabId };
       return;
     case 'CLEAR_HISTORY':
     case 'EXPORT_HISTORY':
-    case 'GET_CAPTURE_STATE':
       return { type: value.type };
   }
 }
@@ -276,8 +201,8 @@ chrome.runtime.onMessage.addListener((value: unknown, sender, sendResponse) => {
     return;
   }
 
-  // Restrict recording and deletion controls to extension pages.
-  if (message.type !== 'CAPTURE_SNAPSHOT' && message.type !== 'GET_CAPTURE_STATE' &&
+  // Restrict history and panel commands to extension pages.
+  if (message.type !== 'CAPTURE_SNAPSHOT' &&
       (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL('/')))) {
     sendResponse({ ok: false, error: 'Invalid control sender' } satisfies WorkerResponse);
     return;
@@ -294,10 +219,10 @@ chrome.runtime.onMessage.addListener((value: unknown, sender, sendResponse) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   void enqueue(async () => {
     // Reload the latest state before removing the closed tab so other tabs are preserved.
-    const recordings = await readRecordings();
-    if (!Object.hasOwn(recordings, tabId)) return;
-    delete recordings[tabId];
-    await chrome.storage.session.set({ recordings });
+    const requestsByTab = await readRequests();
+    if (!Object.hasOwn(requestsByTab, tabId)) return;
+    delete requestsByTab[tabId];
+    await chrome.storage.session.set({ requestsByTab });
   });
 });
 
@@ -305,11 +230,10 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, documentId }) => {
   if (frameId !== 0) return;
   void enqueue(async () => {
-    const recordings = await readRecordings();
-    const recording = recordings[tabId];
-    if (!recording || recording.documentId === documentId) return;
-
-    scopeRecordingToDocument(recording, documentId);
-    await chrome.storage.session.set({ recordings });
+    const requestsByTab = await readRequests();
+    const tabRequests = requestsByTab[tabId];
+    if (!tabRequests || tabRequests.documentId === documentId) return;
+    delete requestsByTab[tabId];
+    await chrome.storage.session.set({ requestsByTab });
   });
 });

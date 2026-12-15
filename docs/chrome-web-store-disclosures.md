@@ -10,11 +10,11 @@ In the Chrome Web Store Developer Dashboard, open **FluxSift → Privacy practic
 
 | Dashboard field | Suggested text |
 | --- | --- |
-| `storage` | Keeps recording state and active requests in Chrome session storage and up to 200 finalized request records in local extension storage. |
+| `storage` | Keeps active request metrics in Chrome session storage and up to 200 finalized request records in local extension storage. |
 | `webNavigation` | Detects top-level page loads and reloads so FluxSift can associate requests with the current document and discard stale active requests. |
-| Host access to `https://chatgpt.com/*` | Runs the bundled capture scripts on ChatGPT and lets the panel identify eligible tabs. The scripts inspect supported requests and response stream chunks automatically. |
+| Host access to `https://chatgpt.com/*` | Runs the bundled capture scripts on ChatGPT and lets the panel identify eligible tabs. The scripts automatically measure how long supported replies take and whether they finish. |
 
-For **Remote code**, select **No** for the current build. The extension runs scripts bundled in the ZIP. It inspects ChatGPT responses as data.
+For **Remote code**, select **No** for the current build. The extension runs scripts bundled in the ZIP.
 
 ## Data usage
 
@@ -23,12 +23,12 @@ Select these categories for the current behavior. Google requires disclosure eve
 | Category | Why it applies |
 | --- | --- |
 | **Web history** | FluxSift checks ChatGPT request URLs to identify supported routes and can retain route labels and request metrics in local history. |
-| **Website content** | While recording is on, FluxSift temporarily inspects response stream chunks in memory to measure stream size and identify events and completion markers. Stored records contain derived metrics. |
+| **Website content** | FluxSift uses reply data in page memory to measure size, count events, and tell whether a reply finished. Only metrics leave the page through FluxSift. |
 
 Confirm the three data-use certifications for the release. FluxSift does not sell or transfer the data to third parties, use or transfer it for purposes unrelated to its single purpose, or use or transfer it for creditworthiness or lending.
 
 ## Privacy policy URL and release checks
 
 - Publish the [bundled privacy policy](../public/privacy.html) at a public HTTPS URL before submitting the extension. Verify that the URL opens while signed out, then enter it in **Privacy policy**.
-- Put the disclosure near the top of the Store listing so users can read it before installing. Suggested copy: “FluxSift automatically checks supported request URLs and inspects ChatGPT response stream chunks. It keeps timing, counts, and status on your device. It does not store prompts or response text. Stop recording ends inspection in that tab.” [Google’s disclosure requirements](https://developer.chrome.com/docs/webstore/program-policies/disclosure-requirements)
-- In the release build, confirm the toolbar popup opens the **Privacy policy** link in a new tab, that inspection begins with the popup closed, that **Stop recording** ends inspection in the current tab, and that **Clear history** discards saved and in-progress records.
+- Put the disclosure near the top of the Store listing so users can read it before installing. Suggested copy: “FluxSift saves how many seconds the reply took and whether it finished. It does not save what you typed or what ChatGPT wrote back. FluxSift never sends that text outside the page.” [Google’s disclosure requirements](https://developer.chrome.com/docs/webstore/program-policies/disclosure-requirements)
+- In the release build, confirm the toolbar popup opens the **Privacy policy** link in a new tab, that the first request appears in history if the popup is closed, and that **Clear history** removes completed requests while in-progress requests continue.

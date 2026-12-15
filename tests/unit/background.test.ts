@@ -15,20 +15,19 @@ function storageArea() {
   };
 }
 
-test('persists independent recordings, rejects stale updates and invalidates cleared requests', async () => {
+test('keeps requests scoped to the current document and clears only finalized history', async () => {
   // Model history that outlives the worker independently of its session state.
   const local = storageArea();
-  // Model recording state that survives worker suspension.
+  // Model active requests that survive worker suspension.
   const session = storageArea();
   // Capture Chrome’s actual dispatch entry point so tests cover validation and replies.
   const addListener = vi.fn<(listener: Parameters<typeof chrome.runtime.onMessage.addListener>[0]) => void>();
   // Give control messages a trusted extension origin.
   const extensionUrl = 'chrome-extension://test/';
-  const sendCaptureState = vi.fn(async () => true);
   vi.stubGlobal('chrome', {
     runtime: { id: 'test', getURL: () => extensionUrl, onMessage: { addListener }, onInstalled: { addListener: vi.fn() } },
     storage: { local, session },
-    tabs: { sendMessage: sendCaptureState, onRemoved: { addListener: vi.fn() } },
+    tabs: { onRemoved: { addListener: vi.fn() } },
     webNavigation: {
       getFrame: vi.fn(async ({ tabId }: { tabId: number }) => ({ url: 'https://chatgpt.com/', documentId: tabId === 1 ? 'a' : 'b' })),
       onCommitted: { addListener: vi.fn() },
@@ -52,9 +51,6 @@ test('persists independent recordings, rejects stale updates and invalidates cle
   let send = await startWorker();
   // Read the same per-tab state a panel client would receive.
   const query = (tabId: number) => send({ type: 'GET_SNAPSHOT', tabId });
-  const connect = (tabId: number, documentId: string) => send({ type: 'GET_CAPTURE_STATE' }, {
-    id: 'test', tab: { id: tabId }, documentId, frameId: 0, origin: 'https://chatgpt.com',
-  });
   // Exercise request admission and ordering with a content-script sender and metadata-only snapshots.
   const capture = (tabId: number, documentId: string, phase: string, seq: number, id = 'r1') =>
     send({
@@ -75,13 +71,9 @@ test('persists independent recordings, rejects stale updates and invalidates cle
   }
   expect(await send({ type: 'CLEAR_HISTORY' }, { id: 'test', url: 'https://chatgpt.com/' }))
     .toEqual({ ok: false, error: 'Invalid control sender' });
-  await capture(1, 'a', 'pending', 1);
-  expect(await query(1)).toEqual({ ok: true, capturing: false, active: [], history: [] });
+  await capture(1, 'stale', 'pending', 1);
+  expect(await query(1)).toEqual({ ok: true, active: [], history: [] });
 
-  expect(await connect(1, 'stale')).toMatchObject({ generation: null });
-  const states = await Promise.all([connect(1, 'a'), connect(2, 'b')]);
-  for (const state of states) expect(state).toMatchObject({ generation: expect.any(String) });
-  expect(await connect(1, 'a')).toEqual(states[0]);
   await capture(2, 'b', 'pending', 1);
   expect(await capture(2, 'b', 'partial', 2)).toEqual({ ok: false, error: 'Invalid message' });
   expect(await query(2)).toMatchObject({ active: [{ snapshot: { phase: 'pending', seq: 1 } }] });
@@ -111,25 +103,22 @@ test('persists independent recordings, rejects stale updates and invalidates cle
   ] });
 
   await capture(2, 'b', 'pending', 1, 'r2');
-  sendCaptureState.mockRejectedValueOnce(new Error('Bridge unavailable'));
-  expect(await send({ type: 'STOP_CAPTURING', tabId: 1 })).toMatchObject({ ok: false });
-  expect(await query(1)).toMatchObject({ capturing: true });
-  send = await startWorker();
-  sendCaptureState.mockClear();
-  expect(await send({ type: 'STOP_CAPTURING', tabId: 1 })).toEqual({ ok: true });
-  expect(await connect(1, 'a')).toMatchObject({ generation: null });
   expect(await send({ type: 'CLEAR_HISTORY' })).toEqual({ ok: true });
-  expect(sendCaptureState).toHaveBeenCalledWith(1, { type: 'CAPTURE_STATE', generation: null }, { frameId: 0 });
   expect(local.values).toEqual({});
-  expect(await query(1)).toEqual({ ok: true, capturing: false, active: [], history: [] });
+  expect(await query(1)).toEqual({ ok: true, active: [], history: [] });
+  expect(await query(2)).toMatchObject({ active: [{ snapshot: { id: 'r2' } }], history: [] });
   await capture(2, 'b', 'complete', 2, 'r2');
-  expect(await query(2)).toEqual({ ok: true, capturing: true, active: [], history: [] });
+  expect(await query(2)).toMatchObject({ active: [], history: [{ snapshot: { id: 'r2' } }] });
 
   await capture(2, 'b', 'pending', 1, 'r3');
   session.set.mockRejectedValueOnce(new Error('Interrupted session write'));
   expect(await capture(2, 'b', 'complete', 2, 'r3')).toMatchObject({ ok: false });
   send = await startWorker();
-  expect(await query(2)).toMatchObject({ active: [], history: [{ snapshot: { id: 'r3' } }] });
+  expect(await query(2)).toMatchObject({ active: [], history: [{ snapshot: { id: 'r3' } }, { snapshot: { id: 'r2' } }] });
+
+  expect(await send({ type: 'CLEAR_HISTORY' })).toEqual({ ok: true });
+  await capture(2, 'b', 'complete', 2, 'r3');
+  expect(await query(2)).toEqual({ ok: true, active: [], history: [] });
 
   // Cross the history limit to verify retention in completion order.
   for (let id = 4; id <= 203; id++) {

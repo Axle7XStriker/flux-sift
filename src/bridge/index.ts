@@ -24,7 +24,6 @@ window.addEventListener(CAPTURE_EVENT, (event) => {
   // Send the validated snapshot using the service worker’s shared message contract.
   const message = {
     type: 'CAPTURE_SNAPSHOT', payload: snapshot,
-    ...(snapshot.phase === 'pending' ? { publishedAt: performance.timeOrigin + performance.now() } : {}),
   } satisfies Message;
   if (snapshot.phase === 'pending') {
     const previous = lastAdmission;
