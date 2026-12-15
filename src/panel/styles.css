@@ -142,6 +142,15 @@ dt,
   color: var(--streaming-color);
 }
 
+@media (forced-colors: active) {
+  .timeline-bar {
+    --waiting-color: CanvasText;
+    --streaming-color: Canvas;
+    forced-color-adjust: none;
+    outline: 1px solid CanvasText;
+  }
+}
+
 #error {
   color: #ffb5c3;
 }

@@ -468,6 +468,16 @@ test('the panel recovers from storage errors and preserves history browsing', as
       'background-image', `linear-gradient(to right, ${waitingColor} 37.5%, ${streamingColor} 37.5%)`,
     );
 
+    await panel.emulateMedia({ forcedColors: 'active' });
+    const bar = panel.locator('.timeline-bar');
+    const canvasText = await bar.evaluate((element) => getComputedStyle(element).outlineColor);
+    const canvas = await panel.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+    expect(canvasText).not.toBe(canvas);
+    await expect(bar).toHaveCSS(
+      'background-image', `linear-gradient(to right, ${canvasText} 37.5%, ${canvas} 37.5%)`,
+    );
+    await panel.emulateMedia({ forcedColors: 'none' });
+
     // Scroll independently of the selected row before triggering a redraw.
     const scrollTop = await list.evaluate((element) => {
       element.scrollTop = element.scrollHeight;
