@@ -418,7 +418,8 @@ test('the panel recovers from storage errors and preserves history browsing', as
           mode: 'reader', reason: null,
           metrics: {
             elapsedMs: 160, headersMs: 1, firstReadMs: 2, firstEventMs: 60,
-            ...(index === 0 ? { firstVisibleTextMs: 100 } : {}),
+            ...(index < 3 ? { firstVisibleTextMs: [100, 0, 160][index] } : {}),
+            ...(index === 3 ? { elapsedMs: 1440, firstEventMs: 120, firstVisibleTextMs: 860 } : {}),
             status: 200, bodyBytes: index, chunks: 1, sseEvents: 1, decodedUnits: null,
           },
         },
@@ -458,12 +459,31 @@ test('the panel recovers from storage errors and preserves history browsing', as
     const marker = panel.locator('.timeline-text-marker');
     await expect(marker).toBeVisible();
     await expect(panel.locator('.timeline-legend').getByText('First visible text 100 ms')).toBeVisible();
+    const legendLabels = panel.locator('.timeline-legend > span');
     const markerCenter = await marker.evaluate((element) => {
       const markerBox = element.getBoundingClientRect();
       const barBox = element.parentElement!.getBoundingClientRect();
       return (markerBox.x + markerBox.width / 2 - barBox.x) / barBox.width;
     });
     expect(markerCenter).toBeCloseTo(100 / 160);
+
+    for (const [index, time] of [[1, 0], [2, 160]] as const) {
+      await list.selectOption({ index });
+      await expect(panel.locator('.timeline-legend').getByText(`First visible text ${time} ms`)).toBeVisible();
+      expect(await marker.evaluate((element) => {
+        const tick = element.getBoundingClientRect();
+        const bar = element.parentElement!.getBoundingClientRect();
+        return tick.top >= bar.top && tick.bottom <= bar.bottom &&
+          tick.left >= bar.left && tick.right <= bar.right;
+      })).toBe(true);
+    }
+    await list.selectOption({ index: 3 });
+    await expect(legendLabels).toHaveText(['Waiting 120 ms', 'Streaming 1320 ms', 'First visible text 860 ms']);
+    expect(await legendLabels.evaluateAll((labels) => ({
+      rows: new Set(labels.map((label) => label.getBoundingClientRect().top)).size,
+      fits: labels.every((label) => label.scrollWidth <= label.clientWidth),
+    }))).toEqual({ rows: 1, fits: true });
+    await list.selectOption({ index: 0 });
 
     await panel.emulateMedia({ forcedColors: 'active' });
     const bar = panel.locator('.timeline-bar');
