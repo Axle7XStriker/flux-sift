@@ -34,7 +34,7 @@ export function createChatgptVisibleTextDetector(): (payload: string | null) => 
     }
     if (!isRecord(event) || event.type !== undefined) return false;
 
-    const { p: path, o: operation, v: value } = event;
+    const { o: operation, v: value } = event;
     const message = event.message ?? (isRecord(value) ? value.message : undefined);
     if (isRecord(message)) {
       lastPath = lastOperation = undefined;
@@ -48,9 +48,7 @@ export function createChatgptVisibleTextDetector(): (payload: string | null) => 
     }
 
     if (!('v' in event)) return false;
-    if ((operation ?? lastOperation) === 'patch' && Array.isArray(value)) {
-      lastPath = path;
-      lastOperation = 'patch';
+    if (operation === 'patch' && Array.isArray(value)) {
       return value.some((patch: unknown) => isRecord(patch) && observePatch(patch));
     }
     return observePatch(event);

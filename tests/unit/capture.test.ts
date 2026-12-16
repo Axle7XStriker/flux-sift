@@ -116,6 +116,29 @@ describe('capture', () => {
     }
   });
 
+  it.each(['p', 'o'] as const)('inherits %s inside a batched reply patch', async (omitted) => {
+    const path = '/message/content/parts/0';
+    const events = [
+      { message: { author: { role: 'assistant' }, content: { content_type: 'text', parts: [''] } } },
+      { p: path, o: 'append', v: ' ' },
+      { o: 'patch', v: [omitted === 'p' ? { o: 'append', v: 'Hello' } : { p: path, v: 'Hello' }] },
+    ];
+    page.fetch = async () => sseResponse([
+      ...events.map((event) => `data: ${JSON.stringify(event)}\n\n`), 'data: [DONE]\n\n',
+    ]);
+    initializeCapture(chatgptAdapter);
+
+    const reader = (await page.fetch(conversation, { method: 'POST' })).body!.getReader();
+    await reader.read();
+    await reader.read();
+    expect(metrics.at(-1)?.metrics.firstVisibleTextMs).toBeNull();
+    await reader.read();
+    expect(metrics.at(-1)?.metrics.firstVisibleTextMs).toEqual(expect.any(Number));
+    await reader.read();
+    await reader.read();
+    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 4 } });
+  });
+
   it.each(['clone', 'tee'] as const)('reports %s and preserves both bodies', async (operation) => {
     const payload = 'data: [DONE]\n\n';
     page.fetch = async () => sseResponse([payload]);
