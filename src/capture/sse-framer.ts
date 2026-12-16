@@ -1,19 +1,24 @@
 // A UTF-8 event stream can start with this signature even when it spans several reads.
 const utf8Bom = [0xef, 0xbb, 0xbf];
 
-// One framer per response carries partial line matches across reads without storing payload text.
+const maxPayloadUnits = 64 * 1024;
+const utf8 = new TextDecoder('utf-8', { ignoreBOM: true });
+
+// One framer per response carries partial lines across reads.
 export class SseFramer {
   // The request snapshot counts frames with at least one data field and a closing blank line.
   sseEvents = 0;
   // Completion after EOF, cancellation or abort depends on having seen a complete terminal frame.
   terminalMarkerSeen = false;
+  visibleTextSeen = false;
+
+  private payload: string | null = '';
+  private rawBytes = false;
 
   // SSE permits one separator space before the provider's marker.
   private readonly spacedMarker: string;
   // Some providers omit the separator space in a terminal data line.
   private readonly unspacedMarker: string;
-  // The capture clock samples the first event at its delimiter, even in a long read.
-  private readonly onFirstEvent: () => void;
   // The current offset distinguishes complete matches from prefixes and empty lines.
   private lineLength = 0;
   // Only data fields count toward an event, so comments and other fields can be skipped.
@@ -29,10 +34,17 @@ export class SseFramer {
   private bomPrefixLength: number | null = 0;
 
   // Prepare both complete data-line spellings for incremental comparison.
-  constructor(marker: string, onFirstEvent: () => void) {
+  constructor(
+    marker: string,
+    private detectVisibleText?: (payload: string | null) => boolean,
+  ) {
     this.spacedMarker = `data: ${marker}`;
     this.unspacedMarker = `data:${marker}`;
-    this.onFirstEvent = onFirstEvent;
+  }
+
+  stopCheckingText(): void {
+    this.detectVisibleText = undefined;
+    this.payload = null;
   }
 
   // A decoder that strips the BOM has already handled the one allowed signature.
@@ -56,6 +68,7 @@ export class SseFramer {
 
   // Process the observed portion of a raw stream, including a BOM split across reads.
   consumeBytes(bytes: Uint8Array): void {
+    this.rawBytes = true;
     // Each byte can advance either the leading signature or an SSE line.
     for (const byte of bytes) {
       // Retain the previous match length so a false start can be replayed as line data.
@@ -90,6 +103,9 @@ export class SseFramer {
     if (offset < 5 && unit !== 'data:'.charCodeAt(offset)) this.matchesDataField = false;
     if (unit !== this.spacedMarker.charCodeAt(offset)) this.matchesSpacedMarker = false;
     if (unit !== this.unspacedMarker.charCodeAt(offset)) this.matchesUnspacedMarker = false;
+    if (this.detectVisibleText && this.matchesDataField && offset >= 5 && !(offset === 5 && unit === 32)) {
+      this.appendPayload(String.fromCharCode(unit));
+    }
   }
 
   // Classify a finished field or dispatch a data-bearing frame at a blank line.
@@ -97,20 +113,38 @@ export class SseFramer {
     if (this.lineLength === 0) {
       if (this.frameData !== 'empty') {
         this.sseEvents++;
-        if (this.sseEvents === 1) this.onFirstEvent();
         this.terminalMarkerSeen ||= this.frameData === 'marker';
+        if (this.detectVisibleText && this.frameData === 'data') this.checkVisibleText();
       }
       this.frameData = 'empty';
+      if (this.detectVisibleText) this.payload = '';
     } else if (this.matchesDataField && this.lineLength >= 4) {
       // A terminal data line must match the entire marker and be the frame's sole data line.
       const isMarker =
         (this.matchesSpacedMarker && this.lineLength === this.spacedMarker.length) ||
         (this.matchesUnspacedMarker && this.lineLength === this.unspacedMarker.length);
       this.frameData = this.frameData === 'empty' && isMarker ? 'marker' : 'data';
+      if (this.detectVisibleText) this.appendPayload('\n');
     }
     this.lineLength = 0;
     this.matchesDataField = true;
     this.matchesSpacedMarker = true;
     this.matchesUnspacedMarker = true;
+  }
+
+  private appendPayload(unit: string): void {
+    if (this.payload === null) return;
+    this.payload = this.payload.length < maxPayloadUnits ? this.payload + unit : null;
+  }
+
+  private checkVisibleText(): void {
+    let payload = this.payload?.slice(0, -1) ?? null;
+    if (payload !== null && this.rawBytes) {
+      payload = utf8.decode(Uint8Array.from(payload, (unit) => unit.charCodeAt(0)));
+    }
+    if (this.detectVisibleText?.(payload)) {
+      this.visibleTextSeen = true;
+      this.stopCheckingText();
+    }
   }
 }

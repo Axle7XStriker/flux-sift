@@ -1,4 +1,5 @@
 import type { CaptureOutcome, CaptureSnapshot, ResponseProtocol, StreamReadMode } from '../shared/schema';
+import type { SseProviderAdapter } from '../providers/types';
 import { SseFramer } from './sse-framer';
 
 // One request record follows a response through fetch, reads, decoding and cancellation.
@@ -18,6 +19,7 @@ export class RequestCapture {
     headersMs: null,
     firstReadMs: null,
     firstEventMs: null,
+    firstVisibleTextMs: null,
     status: null,
     bodyBytes: 0,
     decodedUnits: null,
@@ -38,6 +40,7 @@ export class RequestCapture {
 
   private release(): void {
     this.finished = true;
+    this.framer.stopCheckingText();
     this.removeAbortListener?.();
     this.removeAbortListener = undefined;
   }
@@ -46,12 +49,10 @@ export class RequestCapture {
   constructor(
     private readonly id: string,
     private readonly route: string,
-    marker: string,
+    provider: SseProviderAdapter,
     private readonly emit: (snapshot: CaptureSnapshot) => void,
   ) {
-    this.framer = new SseFramer(marker, () => {
-      this.metrics.firstEventMs = this.elapsed();
-    });
+    this.framer = new SseFramer(provider.terminalSseData, provider.createVisibleTextDetector?.());
   }
 
   // The stream hook consults framing before classifying an EOF.
@@ -88,22 +89,25 @@ export class RequestCapture {
   // Count and frame only nonempty chunks that the application has already read.
   recordChunk(value: unknown): void {
     if (this.finalized) return;
+    const observedAt = performance.now();
     if (typeof value === 'string') {
       if (!value.length) return;
-      this.metrics.firstReadMs ??= this.elapsed();
+      this.metrics.firstReadMs ??= this.elapsed(observedAt);
       this.metrics.bodyBytes = null;
       this.metrics.decodedUnits = (this.metrics.decodedUnits ?? 0) + value.length;
       this.framer.consumeText(value);
     } else if (ArrayBuffer.isView(value) && value.byteLength) {
-      this.metrics.firstReadMs ??= this.elapsed();
+      this.metrics.firstReadMs ??= this.elapsed(observedAt);
       this.metrics.bodyBytes = (this.metrics.bodyBytes ?? 0) + value.byteLength;
       this.framer.consumeBytes(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
     } else return;
     this.metrics.chunks++;
-    // Publish the first read immediately, then at most once per 100 ms.
-    const now = performance.now();
-    if (this.metrics.chunks === 1 || now - this.lastStreamingSnapshotAt >= 100) {
-      this.lastStreamingSnapshotAt = now;
+    if (this.framer.sseEvents > 0) this.metrics.firstEventMs ??= this.elapsed(observedAt);
+    const firstVisibleText = this.metrics.firstVisibleTextMs === null && this.framer.visibleTextSeen;
+    if (firstVisibleText) this.metrics.firstVisibleTextMs = this.elapsed(observedAt);
+
+    if (this.metrics.chunks === 1 || firstVisibleText || observedAt - this.lastStreamingSnapshotAt >= 100) {
+      this.lastStreamingSnapshotAt = observedAt;
       this.publish('streaming');
     }
   }

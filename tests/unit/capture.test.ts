@@ -58,7 +58,85 @@ describe('capture', () => {
     expect((await reader.read()).done).toBe(false);
     expect((await reader.read()).done).toBe(true);
     expect(metrics.map(({ phase }) => phase)).toEqual(['pending', 'headers', 'streaming', 'complete']);
+    expect(metrics.at(-1)?.metrics.firstVisibleTextMs).toBeNull();
     expect(removeAbortListener).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it.each(['raw', 'decoded'])('timestamps the first complete visible reply frame in %s reads', async (mode) => {
+    const data = (event: unknown) => `data: ${JSON.stringify(event)}\r\n\r\n`;
+    const message = (channel: string, text: string) => ({
+      p: '', o: 'add', v: { message: {
+        author: { role: 'assistant' }, channel, content: { content_type: 'text', parts: [text] },
+      } },
+    });
+    const patch = (v: string) => ({ p: '/message/content/parts/0', o: 'append', v });
+    const metadata = 'event: delta_encoding\r\n' + data('v1');
+    const early = data(patch('unattributed text')) + data(message('analysis', 'private thought')) +
+      data(patch('more thoughts')) + data(message('final', '')) + data(patch('x'.repeat(70_000))) +
+      data({ p: '', o: 'patch', v: [patch(' \t')] });
+    const visible = 'data: {\r\ndata: "v":"é"}\r\n\r\n';
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(visible);
+    const split = bytes.indexOf(0xc3) + 1;
+    const terminal = data({ v: 'later reply text' }) + 'data: [DONE]\r\n\r\n';
+    page.fetch = async () => sseResponse([
+      metadata, early, bytes.subarray(0, split), bytes.subarray(split, -2), bytes.subarray(-2), terminal,
+    ]);
+    initializeCapture(chatgptAdapter);
+
+    let now = 1000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      const response = await page.fetch(conversation, { method: 'POST' });
+      const stream = mode === 'decoded' ? response.body!.pipeThrough(new TextDecoderStream()) : response.body!;
+      const reader = stream.getReader();
+      for (const at of [5, 10, 15, 20]) {
+        now = 1000 + at;
+        expect((await reader.read()).done).toBe(false);
+        expect(metrics.at(-1)?.metrics).toMatchObject({ firstEventMs: 5, firstVisibleTextMs: null });
+      }
+
+      now = 1030;
+      expect((await reader.read()).done).toBe(false);
+      expect(metrics.at(-1)).toMatchObject({
+        phase: 'streaming',
+        metrics: { firstEventMs: 5, firstVisibleTextMs: 30, sseEvents: 8 },
+      });
+
+      now = 1040;
+      expect((await reader.read()).done).toBe(false);
+      expect((await reader.read()).done).toBe(true);
+      expect(metrics.at(-1)).toMatchObject({
+        phase: 'complete',
+        metrics: { firstEventMs: 5, firstVisibleTextMs: 30, sseEvents: 10 },
+      });
+      expect(JSON.stringify(metrics)).not.toMatch(/private thought|later reply text|é/);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(['p', 'o'] as const)('inherits %s inside a batched reply patch', async (omitted) => {
+    const path = '/message/content/parts/0';
+    const events = [
+      { message: { author: { role: 'assistant' }, content: { content_type: 'text', parts: [''] } } },
+      { p: path, o: 'append', v: ' ' },
+      { o: 'patch', v: [omitted === 'p' ? { o: 'append', v: 'Hello' } : { p: path, v: 'Hello' }] },
+    ];
+    page.fetch = async () => sseResponse([
+      ...events.map((event) => `data: ${JSON.stringify(event)}\n\n`), 'data: [DONE]\n\n',
+    ]);
+    initializeCapture(chatgptAdapter);
+
+    const reader = (await page.fetch(conversation, { method: 'POST' })).body!.getReader();
+    await reader.read();
+    await reader.read();
+    expect(metrics.at(-1)?.metrics.firstVisibleTextMs).toBeNull();
+    await reader.read();
+    expect(metrics.at(-1)?.metrics.firstVisibleTextMs).toEqual(expect.any(Number));
+    await reader.read();
+    await reader.read();
+    expect(metrics.at(-1)).toMatchObject({ phase: 'complete', metrics: { sseEvents: 4 } });
   });
 
   it.each(['clone', 'tee'] as const)('reports %s and preserves both bodies', async (operation) => {

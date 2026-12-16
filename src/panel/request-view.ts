@@ -28,7 +28,7 @@ function renderTimeline(metrics: RequestRecord['snapshot']['metrics']): HTMLElem
   const timeline = document.createElement('div');
   timeline.className = 'timeline';
   // Compare the first complete SSE event with the full observation time.
-  const { elapsedMs, firstEventMs } = metrics;
+  const { elapsedMs, firstEventMs, firstVisibleTextMs } = metrics;
   if (elapsedMs === null || elapsedMs === 0) return timeline;
 
   // Treat requests with no SSE event as waiting throughout the observation.
@@ -47,6 +47,17 @@ function renderTimeline(metrics: RequestRecord['snapshot']['metrics']): HTMLElem
   streamingLabel.className = 'timeline-streaming';
   streamingLabel.textContent = `Streaming ${milliseconds(elapsedMs - waiting)}`;
   legend.append(waitingLabel, streamingLabel);
+  if (firstVisibleTextMs !== null) {
+    const marker = document.createElement('span');
+    marker.className = 'timeline-text-marker';
+    marker.style.setProperty('--text-share', `${Math.min(firstVisibleTextMs, elapsedMs) / elapsedMs * 100}%`);
+    bar.append(marker);
+
+    const textLabel = document.createElement('span');
+    textLabel.className = 'timeline-text-label';
+    textLabel.textContent = `First visible text ${milliseconds(firstVisibleTextMs)}`;
+    legend.append(textLabel);
+  }
   timeline.append(bar, legend);
   return timeline;
 }
@@ -71,6 +82,7 @@ function renderDetails(details: HTMLElement, request: RequestRecord) {
     ['Response headers', milliseconds(metrics.headersMs)],
     ['First body read', milliseconds(metrics.firstReadMs)],
     ['First SSE event', milliseconds(metrics.firstEventMs)],
+    ['First visible text', milliseconds(metrics.firstVisibleTextMs)],
     ['Observed duration', milliseconds(metrics.elapsedMs)],
     [metrics.bodyBytes === null ? 'Decoded UTF-16 units' : 'Body bytes', String(metrics.bodyBytes ?? metrics.decodedUnits ?? '—')],
     ['Read chunks / SSE events', `${metrics.chunks ?? '—'} / ${metrics.sseEvents ?? '—'}`],

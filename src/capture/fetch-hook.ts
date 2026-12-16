@@ -35,7 +35,7 @@ export function installFetchHook(
     }
     if (!route) return nativeFetch.apply(this, args);
     // Give each routed request its own clock, counters and SSE framer.
-    const capture = new RequestCapture(`r${++serial}`, route, provider.terminalSseData, publish);
+    const capture = new RequestCapture(`r${++serial}`, route, provider, publish);
     capture.publish('pending');
     // Native fetch promise returned to the application.
     let promise: ReturnType<typeof fetch>;

@@ -12,4 +12,5 @@ export interface SseProviderAdapter {
   classifyResponseProtocol(contentType: string | null): Exclude<ResponseProtocol, 'unknown'>;
   // Fixed data payload that marks a complete provider response.
   readonly terminalSseData: string;
+  createVisibleTextDetector?(): (payload: string | null) => boolean;
 }
