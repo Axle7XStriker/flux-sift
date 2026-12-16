@@ -23,30 +23,71 @@ function milliseconds(value: number | null): string {
   return value === null ? '—' : `${value} ms`;
 }
 
-// Show the waiting and streaming intervals on the same time scale.
+const modelAdvice = 'If ChatGPT reports a limit for this model, or failures keep happening with this model, try switching models.';
+
+const outcomes = {
+  pending: { label: 'Waiting for headers', advice: 'Wait for ChatGPT to respond.' },
+  headers: { label: 'Waiting for reply data', advice: 'Wait for the reply stream to deliver data.' },
+  streaming: { label: 'Reply stream open', advice: 'Wait for ChatGPT to finish.' },
+  partial: { label: 'Reply reading paused', advice: 'Wait while the request is still open in ChatGPT.' },
+  complete: { label: 'Reply complete' },
+  'fetch-error': { label: 'Request failed before headers', advice: 'Retry the request in ChatGPT.', modelAdvice },
+  'http-error': { label: 'HTTP error', advice: 'Retry the request in ChatGPT.', modelAdvice },
+  'read-error': { label: 'Reply stream interrupted', advice: 'Retry to get a complete reply.', modelAdvice },
+  cancelled: { label: 'Reply stream interrupted', advice: 'Retry to get a complete reply.', modelAdvice },
+  aborted: { label: 'Reply stream interrupted', advice: 'Retry to get a complete reply.', modelAdvice },
+  'unconfirmed-eof': {
+    label: 'Reply ended without a completion marker',
+    advice: 'Retry if the reply is incomplete.',
+    modelAdvice,
+  },
+  'unsupported-body': { label: 'Reply body could not be tracked' },
+  'unsupported-consumption': { label: 'Reply tracking stopped' },
+} satisfies Record<RequestRecord['snapshot']['phase'], {
+  label: string;
+  advice?: string;
+  modelAdvice?: string;
+}>;
+
+function requestOutcome({ phase, metrics }: RequestRecord['snapshot']): {
+  label: string;
+  advice?: string;
+  modelAdvice?: string;
+} {
+  if (phase === 'aborted' && metrics.headersMs === null) {
+    return { ...outcomes['fetch-error'], label: 'Request aborted before headers' };
+  }
+  return outcomes[phase];
+}
+
 function renderTimeline(metrics: RequestRecord['snapshot']['metrics']): HTMLElement {
   const timeline = document.createElement('div');
   timeline.className = 'timeline';
-  // Compare the first complete SSE event with the full observation time.
-  const { elapsedMs, firstEventMs, firstVisibleTextMs } = metrics;
+  const { elapsedMs, headersMs, firstReadMs, firstVisibleTextMs } = metrics;
   if (elapsedMs === null || elapsedMs === 0) return timeline;
 
-  // Treat requests with no SSE event as waiting throughout the observation.
-  const waiting = Math.min(firstEventMs ?? elapsedMs, elapsedMs);
+  const headers = Math.min(headersMs ?? elapsedMs, elapsedMs);
+  const firstRead = Math.min(Math.max(firstReadMs ?? elapsedMs, headers), elapsedMs);
   const bar = document.createElement('div');
   bar.className = 'timeline-bar';
-  bar.style.setProperty('--waiting-share', `${waiting / elapsedMs * 100}%`);
+  bar.style.setProperty('--headers-share', `${headers / elapsedMs * 100}%`);
+  bar.style.setProperty('--read-share', `${firstRead / elapsedMs * 100}%`);
   bar.setAttribute('aria-hidden', 'true');
 
   const legend = document.createElement('div');
   legend.className = 'timeline-legend';
-  const waitingLabel = document.createElement('span');
-  waitingLabel.className = 'timeline-waiting';
-  waitingLabel.textContent = `Waiting ${milliseconds(waiting)}`;
-  const streamingLabel = document.createElement('span');
-  streamingLabel.className = 'timeline-streaming';
-  streamingLabel.textContent = `Streaming ${milliseconds(elapsedMs - waiting)}`;
-  legend.append(waitingLabel, streamingLabel);
+  const segments = [
+    ['before-headers', 'Before headers', headers],
+    ['before-read', 'Before first read', headersMs === null ? null : firstRead - headers],
+    ['after-read', 'After first read', firstReadMs === null ? null : elapsedMs - firstRead],
+  ] as const;
+  for (const [segment, label, duration] of segments) {
+    if (duration === null) continue;
+    const item = document.createElement('span');
+    item.className = `timeline-${segment}`;
+    item.textContent = `${label} ${milliseconds(duration)}`;
+    legend.append(item);
+  }
   if (firstVisibleTextMs !== null) {
     const marker = document.createElement('span');
     marker.className = 'timeline-text-marker';
@@ -68,12 +109,13 @@ function renderDetails(details: HTMLElement, request: RequestRecord) {
   const { snapshot } = request;
   // Read the worker's cumulative measurements once for all displayed fields.
   const { metrics } = snapshot;
+  const outcome = requestOutcome(snapshot);
   // Show the request identity and outcome above its measurements.
   const title = document.createElement('h2');
-  title.textContent = `${snapshot.id} · ${snapshot.phase}`;
+  title.textContent = `${snapshot.id} · ${outcome.label}`;
   // Show protocol and HTTP status alongside any outcome detail.
   const summary = document.createElement('p');
-  summary.textContent = [snapshot.protocol, metrics.status, snapshot.reason].filter((value) => value !== null).join(' · ');
+  summary.textContent = [snapshot.protocol, metrics.status === null ? null : `HTTP ${metrics.status}`, snapshot.phase, snapshot.reason].filter((value) => value !== null).join(' · ');
 
   // Pair each measurement with its label for assistive technology.
   const grid = document.createElement('dl');
@@ -99,7 +141,21 @@ function renderDetails(details: HTMLElement, request: RequestRecord) {
     cell.append(caption, reading);
     grid.append(cell);
   }
-  details.replaceChildren(title, summary, grid, renderTimeline(metrics));
+  details.replaceChildren(title, summary);
+  if (outcome.advice) {
+    const guidance = document.createElement('div');
+    guidance.className = 'request-guidance';
+    const advice = document.createElement('p');
+    advice.textContent = outcome.advice;
+    guidance.append(advice);
+    if (outcome.modelAdvice) {
+      const option = document.createElement('p');
+      option.textContent = outcome.modelAdvice;
+      guidance.append(option);
+    }
+    details.append(guidance);
+  }
+  details.append(grid, renderTimeline(metrics));
 }
 
 // Keep the user's explicit selection when the active tab temporarily hides it.
