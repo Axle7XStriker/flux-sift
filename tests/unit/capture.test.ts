@@ -71,8 +71,9 @@ describe('capture', () => {
     });
     const patch = (v: string) => ({ p: '/message/content/parts/0', o: 'append', v });
     const metadata = 'event: delta_encoding\r\n' + data('v1');
-    const early = data(message('analysis', 'private thought')) + data(patch('more thoughts')) +
-      data(message('final', '')) + data(patch(' \t'));
+    const early = data(patch('unattributed text')) + data(message('analysis', 'private thought')) +
+      data(patch('more thoughts')) + data(message('final', '')) + data(patch('x'.repeat(70_000))) +
+      data({ p: '', o: 'patch', v: [patch(' \t')] });
     const visible = 'data: {\r\ndata: "v":"é"}\r\n\r\n';
     const encoder = new TextEncoder();
     const bytes = encoder.encode(visible);
@@ -99,7 +100,7 @@ describe('capture', () => {
       expect((await reader.read()).done).toBe(false);
       expect(metrics.at(-1)).toMatchObject({
         phase: 'streaming',
-        metrics: { firstEventMs: 5, firstVisibleTextMs: 30, sseEvents: 6 },
+        metrics: { firstEventMs: 5, firstVisibleTextMs: 30, sseEvents: 8 },
       });
 
       now = 1040;
@@ -107,7 +108,7 @@ describe('capture', () => {
       expect((await reader.read()).done).toBe(true);
       expect(metrics.at(-1)).toMatchObject({
         phase: 'complete',
-        metrics: { firstEventMs: 5, firstVisibleTextMs: 30, sseEvents: 8 },
+        metrics: { firstEventMs: 5, firstVisibleTextMs: 30, sseEvents: 10 },
       });
       expect(JSON.stringify(metrics)).not.toMatch(/private thought|later reply text|é/);
     } finally {

@@ -113,15 +113,15 @@ dt,
 #privacy-summary,
 #empty,
 .timeline {
+  --waiting-color: var(--accent);
+  --streaming-color: #82dfcc;
+  --marker-color: var(--rose);
+  --marker-border: var(--background);
   color: var(--muted);
 }
 
-.timeline {
-  --waiting-color: var(--accent);
-  --streaming-color: #82dfcc;
-}
-
 .timeline-bar {
+  position: relative;
   height: 8px;
   border-radius: 4px;
   background: linear-gradient(to right, var(--waiting-color) var(--waiting-share), var(--streaming-color) var(--waiting-share));
@@ -142,7 +142,45 @@ dt,
   color: var(--streaming-color);
 }
 
+.timeline-text-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--marker-color);
+}
+
+.timeline-text-marker,
+.timeline-text-label::before {
+  box-sizing: border-box;
+  width: 6px;
+  height: 14px;
+  border: 1px solid var(--marker-border);
+  border-radius: 2px;
+  background: var(--marker-color);
+}
+
+.timeline-text-marker {
+  position: absolute;
+  top: -3px;
+  left: clamp(3px, var(--text-share), 100% - 3px);
+  transform: translateX(-50%);
+}
+
+.timeline-text-label::before {
+  content: '';
+}
+
 @media (forced-colors: active) {
+  .timeline {
+    --marker-color: CanvasText;
+    --marker-border: Canvas;
+  }
+
+  .timeline-text-marker,
+  .timeline-text-label::before {
+    forced-color-adjust: none;
+  }
+
   .timeline-bar {
     --waiting-color: CanvasText;
     --streaming-color: Canvas;

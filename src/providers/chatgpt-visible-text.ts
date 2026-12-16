@@ -10,13 +10,18 @@ function isTextPatch(path: unknown, operation: unknown, value: unknown): boolean
 }
 
 export function createChatgptVisibleTextDetector(): (payload: string | null) => boolean {
-  let canShowText = true;
+  let canShowText = false;
   let lastPath: unknown;
   let lastOperation: unknown;
 
+  function observePatch({ p, o, v }: Record<string, unknown>): boolean {
+    if (p !== undefined) lastPath = p;
+    if (o !== undefined) lastOperation = o;
+    return canShowText && isTextPatch(lastPath, lastOperation, v);
+  }
+
   return (payload) => {
     if (payload === null) {
-      canShowText = false;
       lastPath = lastOperation = undefined;
       return false;
     }
@@ -43,13 +48,11 @@ export function createChatgptVisibleTextDetector(): (payload: string | null) => 
     }
 
     if (!('v' in event)) return false;
-    if (path !== undefined) lastPath = path;
-    if (operation !== undefined) lastOperation = operation;
-    if (!canShowText) return false;
-
-    if (lastOperation === 'patch' && Array.isArray(value)) {
-      return value.some((patch: unknown) => isRecord(patch) && isTextPatch(patch.p, patch.o, patch.v));
+    if ((operation ?? lastOperation) === 'patch' && Array.isArray(value)) {
+      lastPath = path;
+      lastOperation = 'patch';
+      return value.some((patch: unknown) => isRecord(patch) && observePatch(patch));
     }
-    return isTextPatch(lastPath, lastOperation, value);
+    return observePatch(event);
   };
 }

@@ -7,7 +7,8 @@ import type { CaptureSnapshot } from '../../src/shared/schema';
 // Load the packaged extension so this test covers the generated manifest and bundles.
 const extension = resolve('dist');
 // Provide a terminal SSE frame and multibyte content to exercise completion and byte counting.
-const payload = 'data: {"p":"/message/content/parts/0","o":"append","v":"browser-fixture €"}\r\n\r\n' +
+const payload = 'data: {"message":{"author":{"role":"assistant"},' +
+  '"content":{"content_type":"text","parts":["browser-fixture €"]}}}\r\n\r\n' +
   'data: [DONE]\r\n\r\n';
 // Leave out the terminal marker so cancellation and EOF can be tested separately.
 const partialPayload = 'data: browser-fixture €\n\n';
@@ -275,6 +276,7 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     await expect(controls.getByText('First SSE event')).toBeVisible();
     const visibleText = controls.locator('dt:text-is("First visible text") + dd');
     await expect(visibleText).toHaveText('—');
+    await expect(controls.locator('.timeline-text-marker')).toHaveCount(0);
     const complete = list.locator('option').filter({ hasText: 'r1 · complete' });
     await list.selectOption(await complete.getAttribute('value') ?? '');
     await expect(visibleText).toHaveText(/^\d+ ms$/);
@@ -416,6 +418,7 @@ test('the panel recovers from storage errors and preserves history browsing', as
           mode: 'reader', reason: null,
           metrics: {
             elapsedMs: 160, headersMs: 1, firstReadMs: 2, firstEventMs: 60,
+            ...(index === 0 ? { firstVisibleTextMs: 100 } : {}),
             status: 200, bodyBytes: index, chunks: 1, sseEvents: 1, decodedUnits: null,
           },
         },
@@ -452,6 +455,16 @@ test('the panel recovers from storage errors and preserves history browsing', as
       'background-image', `linear-gradient(to right, ${waitingColor} 37.5%, ${streamingColor} 37.5%)`,
     );
 
+    const marker = panel.locator('.timeline-text-marker');
+    await expect(marker).toBeVisible();
+    await expect(panel.locator('.timeline-legend').getByText('First visible text 100 ms')).toBeVisible();
+    const markerCenter = await marker.evaluate((element) => {
+      const markerBox = element.getBoundingClientRect();
+      const barBox = element.parentElement!.getBoundingClientRect();
+      return (markerBox.x + markerBox.width / 2 - barBox.x) / barBox.width;
+    });
+    expect(markerCenter).toBeCloseTo(100 / 160);
+
     await panel.emulateMedia({ forcedColors: 'active' });
     const bar = panel.locator('.timeline-bar');
     const canvasText = await bar.evaluate((element) => getComputedStyle(element).outlineColor);
@@ -460,6 +473,8 @@ test('the panel recovers from storage errors and preserves history browsing', as
     await expect(bar).toHaveCSS(
       'background-image', `linear-gradient(to right, ${canvasText} 37.5%, ${canvas} 37.5%)`,
     );
+    await expect(marker).toHaveCSS('background-color', canvasText);
+    await expect(marker).toHaveCSS('border-top-color', canvas);
     await panel.emulateMedia({ forcedColors: 'none' });
 
     // Scroll independently of the selected row before triggering a redraw.
