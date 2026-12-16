@@ -270,21 +270,21 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
     const list = controls.getByRole('listbox', { name: 'Requests' });
     await expect(list.locator('option')).toHaveCount(4);
     // Select by the full option value to exercise the panel's request lookup.
-    const cancelled = list.locator('option').filter({ hasText: 'r2 · cancelled' });
+    const cancelled = list.locator('option').filter({ hasText: /^r2 ·/ });
     await list.selectOption(await cancelled.getAttribute('value') ?? '');
-    await expect(controls.getByRole('heading', { name: 'r2 · cancelled' })).toBeVisible();
+    await expect(controls.getByRole('heading', { name: 'r2 · Reply stream interrupted' })).toBeVisible();
     await expect(controls.getByText('First SSE event')).toBeVisible();
     const visibleText = controls.locator('dt:text-is("First visible text") + dd');
     await expect(visibleText).toHaveText('—');
     await expect(controls.locator('.timeline-text-marker')).toHaveCount(0);
-    const complete = list.locator('option').filter({ hasText: 'r1 · complete' });
+    const complete = list.locator('option').filter({ hasText: /^r1 ·/ });
     await list.selectOption(await complete.getAttribute('value') ?? '');
     await expect(visibleText).toHaveText(/^\d+ ms$/);
     await list.selectOption(await cancelled.getAttribute('value') ?? '');
 
     await controls.bringToFront();
     await expect(controls.getByRole('status')).toHaveText('Open ChatGPT to see live request metrics.');
-    await expect(controls.getByRole('heading', { name: 'r2 · cancelled' })).toBeVisible();
+    await expect(controls.getByRole('heading', { name: 'r2 · Reply stream interrupted' })).toBeVisible();
     await page.bringToFront();
 
     // Compare the JSON downloaded from the panel to the worker's export.
@@ -303,12 +303,12 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
       active: [{ snapshot: { id: 'r5', phase: 'headers' } }],
     });
     // Switching tabs temporarily hides active requests without losing the chosen one.
-    const active = list.locator('option').filter({ hasText: 'r5 · headers' });
+    const active = list.locator('option').filter({ hasText: /^r5 ·/ });
     await list.selectOption(await active.getAttribute('value') ?? '');
     await controls.bringToFront();
     await expect(active).toHaveCount(0);
     await page.bringToFront();
-    await expect(controls.getByRole('heading', { name: 'r5 · headers' })).toBeVisible();
+    await expect(controls.getByRole('heading', { name: 'r5 · Waiting for reply data' })).toBeVisible();
     const devtools = await context.newCDPSession(controls);
     try {
       await devtools.send('ServiceWorker.enable');
@@ -390,6 +390,97 @@ test('the installed extension records and manages ChatGPT SSE from the toolbar p
   }
 });
 
+test('the popup distinguishes request failures and incomplete replies from open streams', async () => {
+  const context = await chromium.launchPersistentContext('', {
+    executablePath: process.env.CHROME_EXECUTABLE_PATH,
+    channel: 'chromium',
+    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+  });
+
+  const pendingFailure = Promise.withResolvers<void>();
+  try {
+    await context.route('https://chatgpt.com/**', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/') {
+        await route.fulfill({ contentType: 'text/html', body: '<!doctype html>' });
+      } else if (url.searchParams.has('failure')) {
+        await pendingFailure.promise;
+        await route.abort('failed');
+      } else if (url.searchParams.has('http-error')) {
+        await route.fulfill({ status: 429, body: 'Fixture rate limit' });
+      } else {
+        await route.fulfill({
+          contentType: 'text/event-stream',
+          body: url.searchParams.has('complete') ? payload : partialPayload,
+        });
+      }
+    });
+
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+    const page = context.pages()[0] ?? await context.newPage();
+    const panel = await context.newPage();
+    await page.goto('https://chatgpt.com/');
+    await panel.goto(new URL('/src/panel/index.html', worker.url()).href);
+    await page.bringToFront();
+
+    const list = panel.getByRole('listbox', { name: 'Requests' });
+    const details = panel.locator('article');
+    const modelAdvice = details.getByText(/switch(?:ing)? models/i);
+    async function chooseRequest(id: string) {
+      const option = list.locator('option').filter({ hasText: new RegExp(`^${id} ·`) });
+      await expect(option).toHaveCount(1);
+      await list.selectOption(await option.getAttribute('value') ?? '');
+    }
+    async function expectOutcome(id: string, outcome: string, action: 'wait' | 'retry' | 'complete') {
+      await expect(details.getByRole('heading', { name: `${id} · ${outcome}` })).toBeVisible();
+      const wait = details.getByText(/\bwait\b/i);
+      const retry = details.getByText(/\bretry\b/i);
+      await expect(wait).toHaveCount(action === 'wait' ? 1 : 0);
+      await expect(retry).toHaveCount(action === 'retry' ? 1 : 0);
+      await expect(modelAdvice).toHaveCount(0);
+    }
+
+    await page.evaluate(() => {
+      void fetch('/backend-api/conversation?failure', { method: 'POST' }).catch(() => {});
+    });
+    await chooseRequest('r1');
+    await expectOutcome('r1', 'Waiting for headers', 'wait');
+    pendingFailure.resolve();
+    await expectOutcome('r1', 'Request failed before headers', 'retry');
+
+    await page.evaluate(() => fetch('/backend-api/conversation?http-error', { method: 'POST' }).then(() => {}));
+    await chooseRequest('r2');
+    await expectOutcome('r2', 'HTTP error', 'retry');
+    await expect(details.getByText(/429/)).toBeVisible();
+
+    await page.evaluate(async () => {
+      const response = await fetch('/backend-api/conversation', { method: 'POST' });
+      Reflect.set(window, 'fixtureReader', response.body?.getReader());
+    });
+    await chooseRequest('r3');
+    await expectOutcome('r3', 'Waiting for reply data', 'wait');
+    await page.evaluate(async () => { await Reflect.get(window, 'fixtureReader').read(); });
+    await expectOutcome('r3', 'Reply stream open', 'wait');
+    await page.evaluate(async () => { await Reflect.get(window, 'fixtureReader').cancel(); });
+    await expectOutcome('r3', 'Reply stream interrupted', 'retry');
+
+    for (const complete of [false, true]) {
+      await page.evaluate(async (isComplete) => {
+        const response = await fetch(`/backend-api/conversation?${isComplete ? 'complete' : 'eof'}`, { method: 'POST' });
+        const reader = response.body!.getReader();
+        while (!(await reader.read()).done) {}
+      }, complete);
+    }
+    await chooseRequest('r4');
+    await expectOutcome('r4', 'Reply ended without a completion marker', 'retry');
+    await chooseRequest('r5');
+    await expectOutcome('r5', 'Reply complete', 'complete');
+  } finally {
+    pendingFailure.resolve();
+    await context.close();
+  }
+});
+
 test('the panel recovers from storage errors and preserves history browsing', async () => {
   // Verify recovery through the packaged extension and real Chrome storage notifications.
   const context = await chromium.launchPersistentContext('', {
@@ -445,21 +536,23 @@ test('the panel recovers from storage errors and preserves history browsing', as
     await expect(list.locator('option').first()).toContainText('Doc doc-0');
     await expect(list.locator('option').nth(1)).toContainText('Doc doc-1');
 
-    const waiting = panel.getByText('Waiting 60 ms', { exact: true });
-    const streaming = panel.getByText('Streaming 100 ms', { exact: true });
-    await expect(waiting).toBeVisible();
-    await expect(streaming).toBeVisible();
-    const waitingColor = await waiting.evaluate((label) => getComputedStyle(label).color);
-    const streamingColor = await streaming.evaluate((label) => getComputedStyle(label).color);
-    expect(waitingColor).not.toBe(streamingColor);
-    await expect(panel.locator('.timeline-bar')).toHaveCSS(
-      'background-image', `linear-gradient(to right, ${waitingColor} 37.5%, ${streamingColor} 37.5%)`,
+    const legendLabels = panel.locator('.timeline-legend > span');
+    await expect(legendLabels).toHaveText([
+      'Before headers 1 ms', 'Before first read 1 ms', 'After first read 158 ms', 'First visible text 100 ms',
+    ]);
+    const segmentColors = await legendLabels.evaluateAll((labels) =>
+      labels.slice(0, 3).map((label) => getComputedStyle(label).color),
     );
+    expect(new Set(segmentColors).size).toBe(3);
+    const bar = panel.locator('.timeline-bar');
+    const gradient = await bar.evaluate((element) => getComputedStyle(element).backgroundImage);
+    for (const color of segmentColors) expect(gradient).toContain(color);
+    expect(gradient).toContain('0.625%');
+    expect(gradient).toContain('1.25%');
 
     const marker = panel.locator('.timeline-text-marker');
     await expect(marker).toBeVisible();
     await expect(panel.locator('.timeline-legend').getByText('First visible text 100 ms')).toBeVisible();
-    const legendLabels = panel.locator('.timeline-legend > span');
     const markerCenter = await marker.evaluate((element) => {
       const markerBox = element.getBoundingClientRect();
       const barBox = element.parentElement!.getBoundingClientRect();
@@ -478,21 +571,23 @@ test('the panel recovers from storage errors and preserves history browsing', as
       })).toBe(true);
     }
     await list.selectOption({ index: 3 });
-    await expect(legendLabels).toHaveText(['Waiting 120 ms', 'Streaming 1320 ms', 'First visible text 860 ms']);
-    expect(await legendLabels.evaluateAll((labels) => ({
-      rows: new Set(labels.map((label) => label.getBoundingClientRect().top)).size,
-      fits: labels.every((label) => label.scrollWidth <= label.clientWidth),
-    }))).toEqual({ rows: 1, fits: true });
+    await expect(legendLabels).toHaveText([
+      'Before headers 1 ms', 'Before first read 1 ms', 'After first read 1438 ms', 'First visible text 860 ms',
+    ]);
+    expect(await legendLabels.evaluateAll((labels) =>
+      labels.every((label) => label.scrollWidth <= label.clientWidth),
+    )).toBe(true);
     await list.selectOption({ index: 0 });
 
     await panel.emulateMedia({ forcedColors: 'active' });
-    const bar = panel.locator('.timeline-bar');
     const canvasText = await bar.evaluate((element) => getComputedStyle(element).outlineColor);
     const canvas = await panel.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
     expect(canvasText).not.toBe(canvas);
-    await expect(bar).toHaveCSS(
-      'background-image', `linear-gradient(to right, ${canvasText} 37.5%, ${canvas} 37.5%)`,
-    );
+    const forcedGradient = await bar.evaluate((element) => getComputedStyle(element).backgroundImage);
+    expect(forcedGradient).toContain(canvasText);
+    expect(forcedGradient).toContain(canvas);
+    expect(forcedGradient).toContain('0.625%');
+    expect(forcedGradient).toContain('1.25%');
     await expect(marker).toHaveCSS('background-color', canvasText);
     await expect(marker).toHaveCSS('border-top-color', canvas);
     await panel.emulateMedia({ forcedColors: 'none' });
