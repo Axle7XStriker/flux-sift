@@ -98,19 +98,11 @@ article {
 }
 
 .request-guidance {
+  margin: 0;
   padding: 8px 10px;
   border-inline-start: 2px solid var(--accent);
   border-radius: 4px;
   background: var(--surface);
-}
-
-.request-guidance p {
-  margin: 0;
-}
-
-.request-guidance p + p {
-  margin-top: 4px;
-  color: var(--muted);
 }
 
 dl {

@@ -23,36 +23,31 @@ function milliseconds(value: number | null): string {
   return value === null ? '—' : `${value} ms`;
 }
 
-const modelAdvice = 'If ChatGPT reports a limit for this model, or failures keep happening with this model, try switching models.';
-
 const outcomes = {
   pending: { label: 'Waiting for headers', advice: 'Wait for ChatGPT to respond.' },
   headers: { label: 'Waiting for reply data', advice: 'Wait for the reply stream to deliver data.' },
   streaming: { label: 'Reply stream open', advice: 'Wait for ChatGPT to finish.' },
   partial: { label: 'Reply reading paused', advice: 'Wait while the request is still open in ChatGPT.' },
   complete: { label: 'Reply complete' },
-  'fetch-error': { label: 'Request failed before headers', advice: 'Retry the request in ChatGPT.', modelAdvice },
-  'http-error': { label: 'HTTP error', advice: 'Retry the request in ChatGPT.', modelAdvice },
-  'read-error': { label: 'Reply stream interrupted', advice: 'Retry to get a complete reply.', modelAdvice },
-  cancelled: { label: 'Reply stream interrupted', advice: 'Retry to get a complete reply.', modelAdvice },
-  aborted: { label: 'Reply stream interrupted', advice: 'Retry to get a complete reply.', modelAdvice },
+  'fetch-error': { label: 'Request failed before headers', advice: 'Retry the request in ChatGPT.' },
+  'http-error': { label: 'HTTP error', advice: 'Retry the request in ChatGPT.' },
+  'read-error': { label: 'Reply stream interrupted', advice: 'Retry to get a complete reply.' },
+  cancelled: { label: 'Reply stream interrupted', advice: 'Retry to get a complete reply.' },
+  aborted: { label: 'Reply stream interrupted', advice: 'Retry to get a complete reply.' },
   'unconfirmed-eof': {
     label: 'Reply ended without a completion marker',
     advice: 'Retry if the reply is incomplete.',
-    modelAdvice,
   },
   'unsupported-body': { label: 'Reply body could not be tracked' },
   'unsupported-consumption': { label: 'Reply tracking stopped' },
 } satisfies Record<RequestRecord['snapshot']['phase'], {
   label: string;
   advice?: string;
-  modelAdvice?: string;
 }>;
 
 function requestOutcome({ phase, metrics }: RequestRecord['snapshot']): {
   label: string;
   advice?: string;
-  modelAdvice?: string;
 } {
   if (phase === 'aborted' && metrics.headersMs === null) {
     return { ...outcomes['fetch-error'], label: 'Request aborted before headers' };
@@ -143,16 +138,9 @@ function renderDetails(details: HTMLElement, request: RequestRecord) {
   }
   details.replaceChildren(title, summary);
   if (outcome.advice) {
-    const guidance = document.createElement('div');
+    const guidance = document.createElement('p');
     guidance.className = 'request-guidance';
-    const advice = document.createElement('p');
-    advice.textContent = outcome.advice;
-    guidance.append(advice);
-    if (outcome.modelAdvice) {
-      const option = document.createElement('p');
-      option.textContent = outcome.modelAdvice;
-      guidance.append(option);
-    }
+    guidance.textContent = outcome.advice;
     details.append(guidance);
   }
   details.append(grid, renderTimeline(metrics));

@@ -425,7 +425,7 @@ test('the popup distinguishes request failures and incomplete replies from open 
 
     const list = panel.getByRole('listbox', { name: 'Requests' });
     const details = panel.locator('article');
-    const modelAdvice = details.getByText(/if ChatGPT reports a limit for this model.*try switching models/i);
+    const modelAdvice = details.getByText(/switch(?:ing)? models/i);
     async function chooseRequest(id: string) {
       const option = list.locator('option').filter({ hasText: new RegExp(`^${id} ·`) });
       await expect(option).toHaveCount(1);
@@ -437,7 +437,7 @@ test('the popup distinguishes request failures and incomplete replies from open 
       const retry = details.getByText(/\bretry\b/i);
       await expect(wait).toHaveCount(action === 'wait' ? 1 : 0);
       await expect(retry).toHaveCount(action === 'retry' ? 1 : 0);
-      await expect(modelAdvice).toHaveCount(action === 'retry' ? 1 : 0);
+      await expect(modelAdvice).toHaveCount(0);
     }
 
     await page.evaluate(() => {
