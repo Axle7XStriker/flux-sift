@@ -137,14 +137,15 @@ export function parseCaptureSnapshot(value: unknown): CaptureSnapshot | undefine
 
   // Keep arbitrary nested data out of forwarded snapshots and exports.
   const { elapsedMs, headersMs, firstReadMs, firstEventMs, status, bodyBytes, chunks, sseEvents, decodedUnits } = metrics;
+  const { firstVisibleTextMs = null } = metrics;
   if (
-    !isMetric(elapsedMs) || !isMetric(headersMs) || !isMetric(firstReadMs) ||
+    !isMetric(firstVisibleTextMs) || !isMetric(elapsedMs) || !isMetric(headersMs) || !isMetric(firstReadMs) ||
     !isMetric(firstEventMs) || !isHttpStatus(status) || !isCounter(bodyBytes) ||
     !isCounter(chunks) || !isCounter(sseEvents) || !isCounter(decodedUnits)
   ) return;
 
   return {
     id, seq, phase, protocol, route, mode, reason,
-    metrics: { elapsedMs, headersMs, firstReadMs, firstEventMs, status, bodyBytes, chunks, sseEvents, decodedUnits },
+    metrics: { elapsedMs, headersMs, firstReadMs, firstEventMs, firstVisibleTextMs, status, bodyBytes, chunks, sseEvents, decodedUnits },
   };
 }

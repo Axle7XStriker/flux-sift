@@ -1,5 +1,6 @@
 import { hasRequestInitAccessor } from '../capture/request-init';
 import type { SseProviderAdapter } from './types';
+import { createChatgptVisibleTextDetector } from './chatgpt-visible-text';
 
 // Rules for ChatGPT conversation fetches.
 export const chatgptAdapter = {
@@ -37,4 +38,5 @@ export const chatgptAdapter = {
 
   // Exact SSE data payload that signals completion.
   terminalSseData: '[DONE]',
+  createVisibleTextDetector: createChatgptVisibleTextDetector,
 } satisfies SseProviderAdapter;

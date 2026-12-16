@@ -7,6 +7,7 @@ const metrics = {
   headersMs: null,
   firstReadMs: null,
   firstEventMs: null,
+  firstVisibleTextMs: null,
   status: null,
   bodyBytes: null,
   chunks: 0,
@@ -32,6 +33,14 @@ test('retains only recognized snapshot metadata', () => {
     extra: 'page data',
     metrics: { ...metrics, extra: 'page data' },
   })).toEqual(snapshot);
+});
+
+test('preserves old records and validates first visible text timing', () => {
+  const { firstVisibleTextMs: _, ...legacyMetrics } = metrics;
+  expect(parseCaptureSnapshot({ ...snapshot, metrics: legacyMetrics })).toEqual(snapshot);
+  expect(parseCaptureSnapshot({ ...snapshot, metrics: { ...metrics, firstVisibleTextMs: 0 } })?.metrics)
+    .toMatchObject({ firstVisibleTextMs: 0 });
+  expect(parseCaptureSnapshot({ ...snapshot, metrics: { ...metrics, firstVisibleTextMs: '7' } })).toBeUndefined();
 });
 
 test('rejects malformed capture metadata', () => {

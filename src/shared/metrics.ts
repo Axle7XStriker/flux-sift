@@ -7,6 +7,8 @@ export interface RequestMetrics {
     firstReadMs: number | null;
     // Milliseconds until a complete SSE data frame.
     firstEventMs: number | null;
+    // Milliseconds until the page reads a complete SSE frame with visible reply text.
+    firstVisibleTextMs: number | null;
     // HTTP response status when available.
     status: number | null;
     // Raw body bytes if observable.

@@ -71,6 +71,7 @@ function renderDetails(details: HTMLElement, request: RequestRecord) {
     ['Response headers', milliseconds(metrics.headersMs)],
     ['First body read', milliseconds(metrics.firstReadMs)],
     ['First SSE event', milliseconds(metrics.firstEventMs)],
+    ['First visible text', milliseconds(metrics.firstVisibleTextMs)],
     ['Observed duration', milliseconds(metrics.elapsedMs)],
     [metrics.bodyBytes === null ? 'Decoded UTF-16 units' : 'Body bytes', String(metrics.bodyBytes ?? metrics.decodedUnits ?? '—')],
     ['Read chunks / SSE events', `${metrics.chunks ?? '—'} / ${metrics.sseEvents ?? '—'}`],

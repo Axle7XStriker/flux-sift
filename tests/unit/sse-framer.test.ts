@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vitest';
+import { expect, test } from 'vitest';
 import { SseFramer } from '../../src/capture/sse-framer';
 
 test.each([
@@ -21,7 +21,7 @@ test.each([
     terminal: true,
   },
   {
-    name: 'ignores non-data fields and never reports a first event',
+    name: 'ignores non-data fields',
     input: '\uFEFF: keepalive\nData: case sensitive\n data: leading space\ndata-extra: suffix\n\n',
     events: 0,
     terminal: false,
@@ -29,13 +29,11 @@ test.each([
 ])('$name at every two-chunk byte boundary', ({ input, events, terminal }) => {
   const data = new TextEncoder().encode(input);
   for (let split = 0; split <= data.length; split++) {
-    const onFirstEvent = vi.fn();
-    const framer = new SseFramer('[DONE]', onFirstEvent);
+    const framer = new SseFramer('[DONE]');
     framer.consumeBytes(data.subarray(0, split));
     framer.consumeBytes(data.subarray(split));
 
     expect(framer.sseEvents, `byte boundary ${split}`).toBe(events);
     expect(framer.terminalMarkerSeen, `byte boundary ${split}`).toBe(terminal);
-    expect(onFirstEvent, `byte boundary ${split}`).toHaveBeenCalledTimes(Number(events > 0));
   }
 });

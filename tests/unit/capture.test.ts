@@ -58,7 +58,61 @@ describe('capture', () => {
     expect((await reader.read()).done).toBe(false);
     expect((await reader.read()).done).toBe(true);
     expect(metrics.map(({ phase }) => phase)).toEqual(['pending', 'headers', 'streaming', 'complete']);
+    expect(metrics.at(-1)?.metrics.firstVisibleTextMs).toBeNull();
     expect(removeAbortListener).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it.each(['raw', 'decoded'])('timestamps the first complete visible reply frame in %s reads', async (mode) => {
+    const data = (event: unknown) => `data: ${JSON.stringify(event)}\r\n\r\n`;
+    const message = (channel: string, text: string) => ({
+      p: '', o: 'add', v: { message: {
+        author: { role: 'assistant' }, channel, content: { content_type: 'text', parts: [text] },
+      } },
+    });
+    const patch = (v: string) => ({ p: '/message/content/parts/0', o: 'append', v });
+    const metadata = 'event: delta_encoding\r\n' + data('v1');
+    const early = data(message('analysis', 'private thought')) + data(patch('more thoughts')) +
+      data(message('final', '')) + data(patch(' \t'));
+    const visible = 'data: {\r\ndata: "v":"é"}\r\n\r\n';
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(visible);
+    const split = bytes.indexOf(0xc3) + 1;
+    const terminal = data({ v: 'later reply text' }) + 'data: [DONE]\r\n\r\n';
+    page.fetch = async () => sseResponse([
+      metadata, early, bytes.subarray(0, split), bytes.subarray(split, -2), bytes.subarray(-2), terminal,
+    ]);
+    initializeCapture(chatgptAdapter);
+
+    let now = 1000;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      const response = await page.fetch(conversation, { method: 'POST' });
+      const stream = mode === 'decoded' ? response.body!.pipeThrough(new TextDecoderStream()) : response.body!;
+      const reader = stream.getReader();
+      for (const at of [5, 10, 15, 20]) {
+        now = 1000 + at;
+        expect((await reader.read()).done).toBe(false);
+        expect(metrics.at(-1)?.metrics).toMatchObject({ firstEventMs: 5, firstVisibleTextMs: null });
+      }
+
+      now = 1030;
+      expect((await reader.read()).done).toBe(false);
+      expect(metrics.at(-1)).toMatchObject({
+        phase: 'streaming',
+        metrics: { firstEventMs: 5, firstVisibleTextMs: 30, sseEvents: 6 },
+      });
+
+      now = 1040;
+      expect((await reader.read()).done).toBe(false);
+      expect((await reader.read()).done).toBe(true);
+      expect(metrics.at(-1)).toMatchObject({
+        phase: 'complete',
+        metrics: { firstEventMs: 5, firstVisibleTextMs: 30, sseEvents: 8 },
+      });
+      expect(JSON.stringify(metrics)).not.toMatch(/private thought|later reply text|é/);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it.each(['clone', 'tee'] as const)('reports %s and preserves both bodies', async (operation) => {

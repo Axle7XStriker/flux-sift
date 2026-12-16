@@ -50,11 +50,12 @@ FluxSift automatically saves how long a ChatGPT reply took in milliseconds and w
 | Headers | Time until the fetch promise resolved with response headers. |
 | First read | Time until the first non-empty body read by the page. |
 | First SSE event | Time until the first complete Server-Sent Events (SSE) data frame was observed. |
+| First visible text | Time until the page reads a complete SSE frame with recognizable assistant reply text. An em dash means no such frame was observed. |
 | HTTP status | Response status once headers arrive. |
 | Bytes or decoded units | Bytes observed on a raw stream, or UTF-16 code units observed after decoding. |
 | Chunks and SSE events | Non-empty reads and complete SSE data frames, respectively. One read can contain part of a frame or several frames. |
 
-Times are measured in the page and rounded to milliseconds. They include browser and application behavior. Decoded units and events are stream measurements. FluxSift does not calculate token counts, costs, or server-side inference timing.
+Times are measured in the page and rounded to milliseconds. They include browser and application behavior. First visible text measures the stream read. Exact server-side first-token timing requires provider telemetry. Decoded units and events are stream measurements. FluxSift does not calculate token counts, costs, or server-side inference timing.
 
 ## Develop and test
 
