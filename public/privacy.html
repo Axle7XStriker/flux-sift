@@ -3,21 +3,148 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Learn what FluxSift measures, what it stores on your device, and how to manage your request history.">
     <title>FluxSift privacy policy</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --background: #241638;
+        --surface: #38264e;
+        --text: #fcf3ff;
+        --muted: #d9cbe8;
+        --border: #8f76a9;
+        --accent: #c29bff;
+        font: 100%/1.65 system-ui, sans-serif;
+        color: var(--text);
+        background: var(--background);
+      }
+
+      body { margin: 0; }
+
+      .wrap {
+        width: min(calc(100% - 2.5rem), 70rem);
+        margin-inline: auto;
+      }
+
+      .hero {
+        padding: 1.75rem 0 clamp(2.75rem, 7vw, 5.5rem);
+        background: radial-gradient(ellipse at 84% 4%, #553475, transparent 64%), var(--background);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .brand {
+        display: block;
+        margin: 0 0 clamp(2rem, 6vw, 4rem);
+      }
+
+      h1, h2 {
+        margin: 0;
+        line-height: 1.15;
+        letter-spacing: -.035em;
+      }
+
+      h1 { font-size: clamp(2.75rem, 8vw, 5rem); }
+      h2 { font-size: clamp(1.35rem, 2.5vw, 1.75rem); }
+
+      .intro {
+        max-width: 55ch;
+        margin: 1rem 0 0;
+        color: var(--muted);
+        font-size: clamp(1.05rem, 2vw, 1.2rem);
+      }
+
+      .layout {
+        display: grid;
+        grid-template-columns: 13rem minmax(0, 1fr);
+        gap: clamp(1.25rem, 4vw, 3rem);
+        align-items: start;
+        padding-block: clamp(1.5rem, 5vw, 3.5rem);
+      }
+
+      nav { position: sticky; top: 1.5rem; }
+
+      nav h2 {
+        font-size: .875rem;
+        letter-spacing: normal;
+      }
+
+      nav ul { margin: .75rem 0 0; padding: 0; list-style: none; }
+
+      a {
+        color: var(--accent);
+        text-decoration-thickness: .08em;
+        text-underline-offset: .18em;
+        overflow-wrap: anywhere;
+      }
+
+      nav a {
+        display: block;
+        padding: .35rem 0;
+      }
+
+      a:focus-visible {
+        outline: .15rem solid var(--accent);
+        outline-offset: .2rem;
+        border-radius: .15rem;
+      }
+
+      .policy section {
+        padding: clamp(1.15rem, 4vw, 2rem);
+        border: 1px solid var(--border);
+        border-radius: 1rem;
+        background: var(--surface);
+        scroll-margin-top: 1rem;
+      }
+
+      .policy section + section { margin-top: 1rem; }
+      .policy p { max-width: 68ch; margin: .85rem 0 0; }
+
+      .policy :target { border-color: var(--accent); }
+
+      @media (max-width: 44rem) {
+        .layout { grid-template-columns: minmax(0, 1fr); }
+        nav { position: static; }
+        nav ul { display: flex; flex-wrap: wrap; column-gap: 1.15rem; }
+      }
+    </style>
   </head>
   <body>
     <main>
-      <h1>FluxSift privacy policy</h1>
-      <p>FluxSift measures the performance of supported ChatGPT response streams and displays the results in the Chrome toolbar popup.</p>
-      <h2>What FluxSift processes</h2>
-      <p>FluxSift automatically saves how long a ChatGPT reply took in milliseconds and whether it finished, even while the popup is closed. It does not save what you typed or what ChatGPT wrote back. FluxSift never sends that text outside the page.</p>
-      <p>Saved records contain request, tab, and document identifiers, route labels, timings, counts, and status information. They contain no prompts, response text, or full URLs.</p>
-      <h2>Storage and sharing</h2>
-      <p>FluxSift keeps active request metrics in Chrome's session storage. It keeps up to 200 finalized request records in local extension storage. <strong>Clear history</strong> deletes completed requests across all tabs. In-progress requests can still finish and appear in history. <strong>Export JSON</strong> saves a copy on your device. You control what happens to the exported file.</p>
-      <p>FluxSift processes and stores extension data on your device. It does not send that data to the developers or third parties, sell it, or use it for advertising.</p>
-      <p>FluxSift's use of user data complies with the <a href="https://developer.chrome.com/docs/webstore/program-policies/policies#protecting_user_privacy">Chrome Web Store User Data Policy</a>, including the Limited Use requirements.</p>
-      <h2>Contact</h2>
-      <p>For privacy questions, contact the maintainers through the <a href="https://github.com/Axle7XStriker/flux-sift">FluxSift GitHub repository</a>.</p>
+      <header class="hero">
+        <div class="wrap">
+          <img class="brand" src="icons/fluxsift-32.png" width="32" height="32" alt="">
+          <h1>FluxSift privacy policy</h1>
+          <p class="intro">FluxSift measures the performance of supported ChatGPT response streams and displays the results in the Chrome toolbar popup.</p>
+        </div>
+      </header>
+      <div class="wrap layout">
+        <nav aria-labelledby="contents">
+          <h2 id="contents">On this page</h2>
+          <ul>
+            <li><a href="#processing">What FluxSift processes</a></li>
+            <li><a href="#storage">Storage and sharing</a></li>
+            <li><a href="#contact">Contact</a></li>
+          </ul>
+        </nav>
+        <div class="policy">
+          <section id="processing">
+            <h2>What FluxSift processes</h2>
+            <p>FluxSift automatically saves how long a ChatGPT reply took in milliseconds and whether it finished, even while the popup is closed. It does not save what you typed or what ChatGPT wrote back. FluxSift never sends that text outside the page.</p>
+            <p>Saved records contain request, tab, and document identifiers, route labels, timings, counts, and status information. They contain no prompts, response text, or full URLs.</p>
+          </section>
+          <section id="storage">
+            <h2>Storage and sharing</h2>
+            <p>FluxSift keeps active request metrics in Chrome's session storage. It keeps up to 200 finalized request records in local extension storage.</p>
+            <p><strong>Clear history</strong> deletes completed requests across all tabs. In-progress requests can still finish and appear in history. <strong>Export JSON</strong> saves a copy on your device. You control what happens to the exported file.</p>
+            <p>FluxSift processes and stores extension data on your device. It does not send that data to the developers or third parties, sell it, or use it for advertising.</p>
+            <p>FluxSift's use of user data complies with the <a href="https://developer.chrome.com/docs/webstore/program-policies/policies#protecting_user_privacy">Chrome Web Store User Data Policy</a>, including the Limited Use requirements.</p>
+          </section>
+          <section id="contact">
+            <h2>Contact</h2>
+            <p>For privacy questions, contact the maintainers through the <a href="https://github.com/Axle7XStriker/flux-sift">FluxSift GitHub repository</a>.</p>
+          </section>
+        </div>
+      </div>
     </main>
   </body>
 </html>
