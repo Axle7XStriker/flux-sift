@@ -20,7 +20,7 @@ When a ChatGPT response feels slow or stops early, the chat alone gives you litt
 
 ## Privacy
 
-FluxSift saves how long a ChatGPT reply took, related counts and status, and whether the stream finished. It does not save what you typed or what ChatGPT wrote back. Saved records stay in the extension on your device. FluxSift does not send that data to the developers or third parties.
+FluxSift automatically saves how long a ChatGPT reply took, related counts and status, and whether the stream finished, even while the popup is closed. It does not save what you typed or what ChatGPT wrote back. Saved records stay in the extension on your device. FluxSift does not send that data to the developers or third parties.
 
 Saved records include request, tab, and document identifiers, route labels, timings, counts, and status. They contain no prompts, response text, or full URLs.
 
