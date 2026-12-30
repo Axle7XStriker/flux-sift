@@ -10,13 +10,14 @@ Private, per-reply diagnostics for ChatGPT. See where each reply spent its time 
 
 When a ChatGPT response feels slow or stops early, the chat alone gives you little detail about where the wait happened or how the stream ended. FluxSift records when response headers arrive, when the page reads the first data, and whether the stream reaches its completion marker.
 
+FluxSift is a lightweight browser extension that shows request lifecycles, streaming timing, and whether a ChatGPT reply finished or failed. Those measurements stay on your device.
+
 ## Getting started
 
 1. [Install FluxSift](https://chromewebstore.google.com/detail/fluxsift/nohaadbpaebfdacgeldbhdnenlajefcg) from the Chrome Web Store. If the toolbar icon is hidden, open Chrome's **Extensions** menu and pin FluxSift.
-2. Sign in to [chatgpt.com](https://chatgpt.com). Version 1.0.0 records signed-in ChatGPT conversations, which send replies through `/backend-api/conversation` or `/backend-api/f/conversation`. Logged-out chats use a different request path, so FluxSift does not record them. If you have no earlier history, the popup shows **No recorded requests**.
-3. If a ChatGPT tab was already open when you installed FluxSift, reload that tab so Chrome can inject the capture scripts.
-4. Send a message.
-5. Click the FluxSift toolbar icon. The popup lists in-progress requests for the current tab and completed requests from all tabs. Select a row to see the timing breakdown and whether the reply finished.
+2. If a ChatGPT tab was already open when you installed FluxSift, reload that tab so Chrome can inject the capture scripts.
+3. Send a message.
+4. Click the FluxSift toolbar icon. The popup lists in-progress requests for the current tab and completed requests from all tabs. Select a row to see the timing breakdown and whether the reply finished.
 
 ## Privacy
 
@@ -30,7 +31,7 @@ Read the full [privacy policy](https://axle7xstriker.github.io/flux-sift/).
 
 FluxSift automatically saves how long a ChatGPT reply took in milliseconds and whether it finished, even while the popup is closed. It does not save what you typed or what ChatGPT wrote back. FluxSift never sends that text outside the page.
 
-1. Send a message in a signed-in `chatgpt.com` tab.
+1. Send a message in a `chatgpt.com` tab.
 2. Click the FluxSift toolbar icon and select a row under **Requests**. The popup shows in-progress requests for the active tab and completed requests from all tabs.
 3. Click **Export JSON** to download completed requests as `flux-sift-history.json`. Click **Clear history** and confirm to delete completed requests. In-progress requests can still finish and appear in history.
 
